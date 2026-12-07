@@ -217,3 +217,15 @@ idf.py build
 ```
 
 `python3 tools/test_ca_bundle.py` checks the bundle offline; `python tools/test_ca_bundle.py --build-dir build` (with the ESP-IDF environment sourced) checks the copy embedded in `esp-miner.bin`.
+
+## Support
+
+If this firmware is useful to you, Bitcoin donations are welcome. They go to the maintainer of
+this fork, not to the authors of the official firmware; to support them, see the
+[official repository](https://github.com/shufps/ESP-Miner-NerdQAxePlus).
+
+**BTC:** `bc1q8t24zyc6rxspszjxnkkez80r5w4mztxhx49m9tvdglzfhejg69rsn4c4qe`
+
+<img src="docs/images/donate-btc.svg" alt="QR code of the donation address" width="180">
+
+Check that the address in your wallet matches the one above before sending.
