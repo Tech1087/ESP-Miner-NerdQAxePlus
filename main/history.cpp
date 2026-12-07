@@ -41,6 +41,14 @@ void NonceDistribution::addShare(int asicNr)
     }
 }
 
+uint32_t NonceDistribution::get(int asicNr) const
+{
+    if (!m_distribution || asicNr < 0 || asicNr >= m_numAsics) {
+        return 0;
+    }
+    return m_distribution[asicNr];
+}
+
 void NonceDistribution::toLog()
 {
     // this can happen if we don't have asics
@@ -115,6 +123,16 @@ double History::getCurrentHashrate1h()
 double History::getCurrentHashrate1d()
 {
     return m_avg1d.getGhDisplay();
+}
+
+void History::getWindow(int window, double &gh, uint32_t &coveredSec, bool &full)
+{
+    HistoryAvg *w = (window == 0) ? &m_avg1m : (window == 1) ? &m_avg10m : (window == 2) ? &m_avg1h : &m_avg1d;
+    lock();
+    gh = w->getGh();
+    coveredSec = (uint32_t) (w->getCoveredMs() / 1000);
+    full = !w->isPreliminary();
+    unlock();
 }
 
 uint32_t History::getRateSample(int index)
@@ -206,6 +224,7 @@ void HistoryAvg::update()
         m_avgGh = 0.0;
         m_avgGhDisplay = 0.0;
         m_preliminary = true;
+        m_coveredMs = 0;
         return;
     }
 
@@ -221,6 +240,7 @@ void HistoryAvg::update()
 
     const uint64_t firstTs = m_history->getTimestampSample(m_firstSample);
     const uint64_t covered = (lastTs >= firstTs) ? (lastTs - firstTs) : 0;
+    m_coveredMs = covered + m_samplePeriodMs; // each sample stands for one sample period
 
     // Consider the window "filled" once we effectively have >= timespan coverage.
     // Add one samplePeriod as tolerance to account for discrete sampling.
@@ -288,6 +308,14 @@ void History::push(float rateGh, float vregTemp, float asicTemp, uint64_t timest
     char p4 = (m_avg1d.isPreliminary()) ? '*' : ' ';
     ESP_LOGI(TAG, "hashrate: 1m:%.3fGH%c 10m:%.3fGH%c 1h:%.3fGH%c 1d:%.3fGH%c", m_avg1m.getGh(), p1, m_avg10m.getGh(), p2,
              m_avg1h.getGh(), p3, m_avg1d.getGh(), p4);
+}
+
+uint32_t History::getAsicShares(int asic_nr)
+{
+    lock();
+    uint32_t n = m_distribution.get(asic_nr);
+    unlock();
+    return n;
 }
 
 void History::pushShare(int asic_nr)

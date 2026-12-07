@@ -2,6 +2,8 @@
 
 #include "esp_log.h"
 
+#include "console_log.h"
+
 #include "http_cors.h"
 #include "http_utils.h"
 #include "http_websocket.h"
@@ -24,8 +26,8 @@ void websocket_close_fd(int fd)
     // fd must not disable a websocket that was opened in the meantime
     int expected = fd;
     if (fd >= 0 && s_websocket_fd.compare_exchange_strong(expected, -1)) {
-        // Restore normal logging
-        esp_log_set_vprintf(vprintf);
+        // Restore normal logging (this firmware's buffered console writer)
+        esp_log_set_vprintf(console_vprintf);
     }
 }
 
@@ -58,7 +60,7 @@ static int log_to_queue(const char * format, va_list args)
     }
 
     // Print to standard output
-    printf("%s", log_buffer);
+    console_write(log_buffer, len);
 
 	if (xQueueSendToBack(log_queue, (void*)&log_buffer, (TickType_t) 0) != pdPASS) {
 		if (log_buffer != NULL) {

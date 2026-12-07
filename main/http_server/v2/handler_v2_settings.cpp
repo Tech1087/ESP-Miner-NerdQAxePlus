@@ -8,6 +8,7 @@
 #include "ArduinoJson.h"
 #include "psram_allocator.h"
 #include "global_state.h"
+#include "tuner/auto_tuner.h"
 #include "nvs_config.h"
 #include "http_cors.h"
 #include "http_utils.h"
@@ -39,7 +40,6 @@ esp_err_t GET_V2_settings(httpd_req_t *req)
     doc["asicModel"]   = board->getAsicModel();
     doc["deviceModel"] = board->getDeviceModel();
     doc["version"]     = esp_app_get_description()->version;
-    doc["otp"]         = Config::isOTPEnabled();
     doc["apActive"]    = NETWORK.isApActive();
 
     // --- can ---
@@ -50,16 +50,24 @@ esp_err_t GET_V2_settings(httpd_req_t *req)
     }
 
     // --- asic settings (current + defaults + options merged from /asic endpoint) ---
-    doc["frequency"]        = board->getAsicFrequency();
-    doc["coreVoltage"]      = board->getAsicVoltageMillis();
+    // the saved manual values: while the auto-tuner runs, the board's runtime values are the tuner's
+    {
+        int f = Config::getAsicFrequency(board->getDefaultAsicFrequency());
+        if (board->getAbsMaxAsicFrequency() > 0 && f > board->getAbsMaxAsicFrequency()) f = board->getAbsMaxAsicFrequency();
+        doc["frequency"]    = f;
+    }
+    doc["coreVoltage"]      = Config::getAsicVoltage(board->getDefaultAsicVoltageMillis());
     doc["vrFrequency"]      = board->getVrFrequency();
     doc["defaultFrequency"] = board->getDefaultAsicFrequency();
     doc["defaultCoreVoltage"] = board->getDefaultAsicVoltageMillis();
     doc["defaultVrFrequency"] = board->getDefaultVrFrequency();
+    doc["vrFrequencyAuto"]    = Config::getTunerU16(NVS_CONFIG_VR_AUTO, 1) != 0;
+    doc["vrReferenceFrequency"] = board->getDefaultAsicFrequency();
     doc["ecoFrequency"]     = board->getEcoAsicFrequency();
     doc["ecoCoreVoltage"]   = board->getEcoAsicVoltageMillis();
     doc["absMinCoreVoltage"] = board->getAbsMinAsicVoltageMillis();
     doc["absMaxCoreVoltage"] = board->getAbsMaxAsicVoltageMillis();
+    doc["absMaxFrequency"]   = board->getAbsMaxAsicFrequency();
     {
         JsonArray arr = doc["frequencyOptions"].to<JsonArray>();
         for (uint32_t f : board->getFrequencyOptions()) arr.add(f);
@@ -68,6 +76,10 @@ esp_err_t GET_V2_settings(httpd_req_t *req)
         JsonArray arr = doc["voltageOptions"].to<JsonArray>();
         for (uint32_t v : board->getVoltageOptions()) arr.add(v);
     }
+
+    // --- auto-tuner ---
+    AUTO_TUNER.settingsJson(doc["tuner"].to<JsonObject>());
+    AUTO_TUNER.boardLimitsJson(doc["boardLimits"].to<JsonObject>());
 
     // --- stratum / pools ---
     doc["poolMode"]        = Config::getPoolMode();
@@ -193,10 +205,6 @@ esp_err_t PATCH_V2_settings(httpd_req_t *req)
         return ESP_FAIL;
     }
 
-    if (validateOTP(req) != ESP_OK) {
-        return ESP_FAIL;
-    }
-
     PSRAMAllocator allocator;
     JsonDocument doc(&allocator);
 
@@ -225,12 +233,48 @@ esp_err_t PATCH_V2_settings(httpd_req_t *req)
         uint16_t f = doc["frequency"].as<uint16_t>();
         if (f > 0) Config::setAsicFrequency(f);
     }
+    // --- auto-tuner ---
+    bool tunerChanged = false;
+    if (doc["tuner"].is<JsonObject>()) {
+        JsonObject t = doc["tuner"].as<JsonObject>();
+        Board *board = SYSTEM_MODULE.getBoard();
+        const uint16_t absMaxF = board->getAbsMaxAsicFrequency() > 0 ? board->getAbsMaxAsicFrequency() : 1000;
+        const uint16_t absMinV = board->getAbsMinAsicVoltageMillis() > 0 ? board->getAbsMinAsicVoltageMillis() : 900;
+        const uint16_t absMaxV = board->getAbsMaxAsicVoltageMillis() > 0 ? board->getAbsMaxAsicVoltageMillis() : 1400;
+        auto setClamped = [&](const char *field, const char *key, int lo, int hi) {
+            if (t[field].is<int>()) {
+                int v = t[field].as<int>();
+                if (v < lo) v = lo;
+                if (v > hi) v = hi;
+                Config::setTunerU16(key, (uint16_t) v);
+                tunerChanged = true;
+            }
+        };
+        if (t["enabled"].is<bool>()) {
+            Config::setTunerU16(NVS_CONFIG_TUNER_ENABLED, t["enabled"].as<bool>() ? 1 : 0);
+            tunerChanged = true;
+        }
+        setClamped("mode", NVS_CONFIG_TUNER_MODE, 0, 1);
+        setClamped("freqMin", NVS_CONFIG_TUNER_FREQ_MIN, 100, absMaxF);
+        setClamped("freqMax", NVS_CONFIG_TUNER_FREQ_MAX, 100, absMaxF);
+        setClamped("voltMin", NVS_CONFIG_TUNER_VOLT_MIN, absMinV, absMaxV);
+        setClamped("voltMax", NVS_CONFIG_TUNER_VOLT_MAX, absMinV, absMaxV);
+        setClamped("fanCap", NVS_CONFIG_TUNER_FAN_CAP, 25, 100);
+        setClamped("tempLimit", NVS_CONFIG_TUNER_TEMP, 50, 80);
+        setClamped("powerCap", NVS_CONFIG_TUNER_POWER, 30, (int) (board->getMaxPin() > 0 ? board->getMaxPin() : 500));
+    }
+
     if (doc["jobInterval"].is<uint16_t>()) {
         uint16_t ji = doc["jobInterval"].as<uint16_t>();
         if (ji > 0) Config::setAsicJobInterval(ji);
     }
+    bool difficultyChanged = false;
     if (doc["stratumDifficulty"].is<uint32_t>()) {
+        difficultyChanged = Config::getStratumDifficulty() != doc["stratumDifficulty"].as<uint32_t>();
         Config::setStratumDifficulty(doc["stratumDifficulty"].as<uint32_t>());
+    }
+    if (doc["vrFrequencyAuto"].is<bool>()) {
+        Config::setTunerU16(NVS_CONFIG_VR_AUTO, doc["vrFrequencyAuto"].as<bool>() ? 1 : 0);
     }
     if (doc["vrFrequency"].is<uint32_t>() && doc["vrFrequency"].as<uint32_t>() > 0) {
         Config::setVrFrequency(doc["vrFrequency"].as<uint32_t>());
@@ -338,7 +382,8 @@ esp_err_t PATCH_V2_settings(httpd_req_t *req)
                 if (i == 0) Config::setStratumTLS(pool["tls"].as<bool>());
                 else        Config::setStratumFallbackTLS(pool["tls"].as<bool>());
             }
-            if (pool["protocol"].is<uint16_t>()) {
+            // 0 Stratum V1, 1 Stratum V2, 2 Bitcoin Core (getblocktemplate)
+            if (pool["protocol"].is<uint16_t>() && pool["protocol"].as<uint16_t>() <= 2) {
                 if (i == 0) Config::setStratumProtocol(pool["protocol"].as<uint16_t>());
                 else        Config::setFallbackStratumProtocol(pool["protocol"].as<uint16_t>());
             }
@@ -397,6 +442,9 @@ esp_err_t PATCH_V2_settings(httpd_req_t *req)
     POWER_MANAGEMENT_MODULE.getFanController().loadSettings();
     SYSTEM_MODULE.loadSettings();
     STRATUM_MANAGER->loadSettings();
+    // the suggested difficulty is only sent while connecting: reconnect so it applies now
+    if (difficultyChanged) STRATUM_MANAGER->reconnectAll();
+    if (tunerChanged) AUTO_TUNER.loadConfig();
 
     return ESP_OK;
 }

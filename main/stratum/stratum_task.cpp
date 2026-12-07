@@ -5,6 +5,7 @@
 #include "esp_log.h"
 #include "esp_sntp.h"
 #include "esp_task_wdt.h"
+#include "share_metrics.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "global_state.h"
@@ -261,6 +262,7 @@ void StratumTaskV1::protocolLoop()
     Board *board = SYSTEM_MODULE.getBoard();
 
     m_stratumAPI.resetUid();
+    SHARE_METRICS.poolReconnected(m_index);
     m_stratumAPI.clearBuffer();
     m_setupFailed = false;
 
@@ -303,6 +305,7 @@ void StratumTaskV1::protocolLoop()
             break;
         }
         line = m_stratumAPI.receiveJsonRpcLine(m_transport);
+        SHARE_METRICS.lineReceived(m_index);
 
         // release memory when out of scope
         MemoryGuard g(line);
@@ -359,5 +362,8 @@ void StratumTaskV1::submitShare(const char *jobid, const char *extranonce_2, con
 {
     // V1 mining.submit expects version rolling bits (delta), not full version
     uint32_t version_delta = version_rolled ^ version_base;
-    m_stratumAPI.submitShare(m_transport, m_config->getUser(), jobid, extranonce_2, ntime, nonce, version_delta);
+    int id = -1;
+    if (m_stratumAPI.submitShare(m_transport, m_config->getUser(), jobid, extranonce_2, ntime, nonce, version_delta, &id)) {
+        SHARE_METRICS.submitSent(m_index, id);
+    }
 }

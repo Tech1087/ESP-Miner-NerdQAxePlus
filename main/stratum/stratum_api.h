@@ -123,7 +123,7 @@ class StratumApi {
 
     // Submits a share.
     bool submitShare(StratumTransport *transport, const char *username, const char *jobid, const char *extranonce_2, uint32_t ntime, uint32_t nonce,
-                     uint32_t version);
+                     uint32_t version, int *outId = nullptr);
 
     // Sends a configure-version-rolling message.
     bool configureVersionRolling(StratumTransport *transport);

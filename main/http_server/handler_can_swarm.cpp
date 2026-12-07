@@ -195,10 +195,6 @@ esp_err_t PATCH_can_slave(httpd_req_t *req)
         return ESP_FAIL;
     }
 
-    if (validateOTP(req) != ESP_OK) {
-        return ESP_FAIL;
-    }
-
     // Extract id from URI: /api/v2/can/nodes/{id}
     const char *uri = req->uri;
     const char *last_slash = strrchr(uri, '/');
@@ -275,10 +271,6 @@ esp_err_t POST_can_slave_action(httpd_req_t *req)
     if (is_network_allowed(req) != ESP_OK)
         return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
     if (set_cors_headers(req) != ESP_OK) { httpd_resp_send_500(req); return ESP_FAIL; }
-    if (validateOTP(req) != ESP_OK) {
-        return ESP_FAIL;
-    }
-
     uint8_t slave_id;
     if (parse_slave_id(req, &slave_id) != ESP_OK)
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid id");
@@ -312,10 +304,6 @@ esp_err_t DELETE_can_slave(httpd_req_t *req)
 
     if (set_cors_headers(req) != ESP_OK) {
         httpd_resp_send_500(req);
-        return ESP_FAIL;
-    }
-
-    if (validateOTP(req) != ESP_OK) {
         return ESP_FAIL;
     }
 

@@ -91,9 +91,9 @@ void Asic::sendReadAddress(void)
 
 // Function to set the hash frequency
 // gives the same PLL settings as the S21 dumps
-bool Asic::sendHashFrequency(float target_freq) {
+bool Asic::buildPllPayload(float target_freq, uint8_t freqbuf[6], float *actual, float *err) {
     float min_diff = 2.0;
-    uint8_t freqbuf[6] = {0x00, 0x08, 0x40, 0xA0, 0x02, 0x41};
+    freqbuf[0] = 0x00; freqbuf[1] = 0x08; freqbuf[2] = 0x40; freqbuf[3] = 0xA0; freqbuf[4] = 0x02; freqbuf[5] = 0x41;
     int postdiv_min = 255;
     int postdiv2_min = 255;
     int refdiv, fb_divider, postdiv1, postdiv2;
@@ -137,8 +137,22 @@ bool Asic::sendHashFrequency(float target_freq) {
     freqbuf[3] = best_fb_divider;
     freqbuf[4] = best_refdiv;
     freqbuf[5] = (((best_postdiv1 - 1) & 0xf) << 4) | ((best_postdiv2 - 1) & 0xf);
+    *actual = best_newf;
+    *err = min_diff;
+    return true;
+}
+
+bool Asic::sendHashFrequency(float target_freq) {
+    uint8_t freqbuf[6];
+    float best_newf = 0.0f, min_diff = 0.0f;
+    if (!buildPllPayload(target_freq, freqbuf, &best_newf, &min_diff)) {
+        return false;
+    }
 
     send(CMD_WRITE_ALL, freqbuf, sizeof(freqbuf));
+    for (int i = 0; i < MAX_CHIPS; i++) {
+        m_chipFreq[i] = target_freq; // a broadcast resets every per-chip clock
+    }
     //ESP_LOG_BUFFER_HEX(TAG, freqbuf, sizeof(freqbuf));
 
     ESP_LOGI(TAG, "Setting Frequency to %.2fMHz (%.2f) (error: %.2fMHZ)", target_freq, best_newf, min_diff);
@@ -189,6 +203,18 @@ void Asic::setVrFrequency(uint32_t freq_hz) {
         freq_hz = getDefaultVrFrequency();
     }
     setVrFreqReg(vrFreqToReg(freq_hz));
+    for (int i = 0; i < MAX_CHIPS; i++) m_chipVr[i] = freq_hz; // broadcast: every chip
+}
+
+void Asic::setChipVrFrequency(uint8_t idx, uint32_t freq_hz) {
+    if (idx >= MAX_CHIPS || freq_hz == 0) return;
+    const uint32_t value = vrFreqToReg(freq_hz);
+    send6(CMD_WRITE_SINGLE, addrFromChipIndex(idx), 0x10,
+          static_cast<uint8_t>((value >> 24) & 0xFF),
+          static_cast<uint8_t>((value >> 16) & 0xFF),
+          static_cast<uint8_t>((value >>  8) & 0xFF),
+          static_cast<uint8_t>((value >>  0) & 0xFF));
+    m_chipVr[idx] = freq_hz;
 }
 
 // default calculation using address_interval
@@ -321,6 +347,42 @@ void Asic::setJobDifficultyMask(int difficulty)
 // can ramp up and down in 6.25MHz steps
 bool Asic::setAsicFrequency(float target_freq) {
     return doFrequencyTransition(target_freq);
+}
+
+bool Asic::sendChipHashFrequency(uint8_t idx, float target_freq) {
+    uint8_t freqbuf[6];
+    float actual = 0.0f, err = 0.0f;
+    if (idx >= MAX_CHIPS || !buildPllPayload(target_freq, freqbuf, &actual, &err)) {
+        return false;
+    }
+    freqbuf[0] = addrFromChipIndex(idx);
+    send(CMD_WRITE_SINGLE, freqbuf, sizeof(freqbuf));
+    m_chipFreq[idx] = target_freq;
+    return true;
+}
+
+bool Asic::setChipFrequency(uint8_t idx, float target) {
+    if (idx >= MAX_CHIPS) {
+        return false;
+    }
+    const float step = 6.25f;
+    float current = getChipFrequency(idx);
+    if (fabsf(target - current) < 0.01f) {
+        return true;
+    }
+    // walk in PLL-sized steps so a chip never jumps by more than 6.25 MHz at once
+    while (fabsf(target - current) > step) {
+        current += (target > current) ? step : -step;
+        if (!sendChipHashFrequency(idx, current)) {
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    if (!sendChipHashFrequency(idx, target)) {
+        return false;
+    }
+    ESP_LOGI(TAG, "Chip %u frequency -> %.2f MHz", (unsigned) idx, target);
+    return true;
 }
 
 

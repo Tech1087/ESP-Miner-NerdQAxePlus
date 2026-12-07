@@ -14,7 +14,8 @@ CONFIG_LV_COLOR_16_SWAP=y
 
 # optimize build
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
-CONFIG_COMPILER_OPTIMIZATION_LEVEL_DEBUG=y
+# NOTE: the legacy "optimization level debug" (-Og) option used to follow here. It is in
+# the same Kconfig choice as PERF, so the later line won and the build was -Og.
 
 # psram config
 CONFIG_ESP32S3_SPIRAM_SUPPORT=y
@@ -86,10 +87,29 @@ CONFIG_ESP_TASK_WDT_INIT=n
 CONFIG_ETH_SPI_ETHERNET_W5500=y
 
 # debugging
-CONFIG_HEAP_POISONING_COMPREHENSIVE=y
+# LIGHT keeps head/tail canaries (catches overruns on free) without filling every
+# alloc/free with pattern bytes. For COMPREHENSIVE, layer sdkconfig.defaults.debug.
+CONFIG_HEAP_POISONING_LIGHT=y
 CONFIG_COMPILER_STACK_CHECK_MODE_STRONG=y
 CONFIG_FREERTOS_WATCHPOINT_END_OF_STACK=y
 
-# Panic core dump capture is opt-in and lives in sdkconfig.coredump (layered on
-# via SDKCONFIG_DEFAULTS, see readme). Normal builds neither capture dumps to
-# flash nor compile in the download endpoint.
+
+# ---------------------------------------------------------------------------
+# Latency tuning
+# ---------------------------------------------------------------------------
+# 1 ms scheduler tick instead of 10 ms. All delays in this tree use
+# pdMS_TO_TICKS(), so behaviour is unchanged apart from finer wakeup granularity.
+CONFIG_FREERTOS_HZ=1000
+
+# Put the lwIP hot path in IRAM (fails at link time, not at runtime, if IRAM is short).
+CONFIG_LWIP_IRAM_OPTIMIZATION=y
+# Keep tcpip_thread on the same core as the WiFi task (WiFi is pinned to core 0).
+CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
+# TCP timer granularity 250 -> 100 ms. lwIP's retransmit timer ticks at 2x this value,
+# so a lost stratum packet is retransmitted after ~200-400 ms instead of ~0.5-1 s.
+CONFIG_LWIP_TCP_TMR_INTERVAL=100
+
+# Core dump to the "coredump" partition on panic; readable remotely via
+# GET /api/system/coredump/summary and GET /api/system/coredump
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y

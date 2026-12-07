@@ -24,6 +24,17 @@
 
 #include "nvs_config.h"
 #include "displayDriver.h"
+#include "console_ui.h"
+#include "history.h"
+#include "share_metrics.h"
+#include "tuner/auto_tuner.h"
+#include "stratum/stratum_manager_fallback.h"
+#include "stratum/stratum_manager_dual_pool.h"
+
+#include <math.h>
+#include <string.h>
+
+using namespace console;
 
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
@@ -46,22 +57,12 @@ static inline int32_t elapsed_ms(int64_t start_us, int64_t now) {
     return static_cast<int32_t>((now - start_us) / 1000);
 }
 
-static void formatHashrate(char *buf, int len, float hashrate) {
-    if (hashrate >= 10000.0) {
-        snprintf(buf, len, "%d", (int) (hashrate + 0.5f));
-    } else {
-        snprintf(buf, len, "%.1f", hashrate);
-    }
-}
-
 DisplayDriver::DisplayDriver() {
     m_animationsEnabled = false;
     m_lastKeypressTime = 0;
     m_displayIsOn = false;
     m_countdownActive = false;
     m_countdownStartTime = 0;
-    m_btcPrice = 0;
-    m_blockHeight = 0;
     m_isActiveOverlay = false;
     m_lvglMutex = PTHREAD_MUTEX_INITIALIZER;
     m_isAutoScreenOffEnabled = false;
@@ -80,6 +81,18 @@ void DisplayDriver::loadSettings() {
     m_fanSpeed = Config::getFanSpeed();
     m_showFoundBlockEnabled = Config::isShowBlockFoundEnabled();
 
+    // shown on the pool page; settings changes call loadSettings() again
+    char *host = Config::getHostname();
+    snprintf(m_hostname, sizeof(m_hostname), "%s", host ? host : "");
+    free(host);
+    char *users[2] = {Config::getStratumUser(), Config::getStratumFallbackUser()};
+    for (int i = 0; i < 2; i++) {
+        // "bc1q....worker" -> "worker" (the address does not fit the screen)
+        const char *u = users[i] ? users[i] : "";
+        const char *dot = strrchr(u, '.');
+        snprintf(m_worker[i], sizeof(m_worker[i]), "%s", (dot && dot[1]) ? dot + 1 : u);
+        free(users[i]);
+    }
     // when setting was changed, turn on the display LED
     if (!m_isAutoScreenOffEnabled) {
         displayTurnOn();
@@ -132,16 +145,13 @@ void DisplayDriver::startCountdown(void) {
     m_countdownStartTime = esp_timer_get_time();
 
     if (m_countdownLabel == NULL) {
-        lv_obj_t* currentScreen = lv_scr_act();
-        lv_obj_t* blackBox = lv_obj_create(currentScreen);
-        lv_obj_set_size(blackBox, 200, 100);
-        lv_obj_set_style_bg_color(blackBox, lv_color_black(), LV_PART_MAIN);
-        lv_obj_set_style_border_width(blackBox, 0, LV_PART_MAIN);
-        lv_obj_align(blackBox, LV_ALIGN_CENTER, 0, 0);
+        lv_obj_t* box = ConsoleUi::panel(lv_scr_act(), 200, 56, C_LINE);
+        lv_obj_align(box, LV_ALIGN_CENTER, 0, 8);
 
-        m_countdownLabel = lv_label_create(blackBox);
+        m_countdownLabel = lv_label_create(box);
         lv_label_set_text(m_countdownLabel, "Turning screen off...");
-        lv_obj_set_style_text_color(m_countdownLabel, lv_color_white(), LV_PART_MAIN);
+        lv_obj_set_style_text_color(m_countdownLabel, col(C_FG), LV_PART_MAIN);
+        lv_obj_set_style_text_font(m_countdownLabel, &ui_font_chakra_md15, LV_PART_MAIN);
         lv_obj_center(m_countdownLabel);
     }
 }
@@ -187,16 +197,13 @@ void DisplayDriver::startShutdownCountdown() {
     m_isActiveOverlay = true;
     m_shutdownStartTime = esp_timer_get_time();
 
-    lv_obj_t* scr = lv_scr_act();
-    lv_obj_t* box = lv_obj_create(scr);
-    lv_obj_set_size(box, 200, 100);
-    lv_obj_set_style_bg_color(box, lv_color_black(), LV_PART_MAIN);
-    lv_obj_set_style_border_width(box, 0, LV_PART_MAIN);
-    lv_obj_align(box, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_t* box = ConsoleUi::panel(lv_scr_act(), 200, 56, C_CRIT);
+    lv_obj_align(box, LV_ALIGN_CENTER, 0, 8);
 
     m_shutdownLabel = lv_label_create(box);
     lv_label_set_text(m_shutdownLabel, "Shutdown in 5");
-    lv_obj_set_style_text_color(m_shutdownLabel, lv_color_white(), LV_PART_MAIN);
+    lv_obj_set_style_text_color(m_shutdownLabel, col(C_CRIT), LV_PART_MAIN);
+    lv_obj_set_style_text_font(m_shutdownLabel, &ui_font_chakra_md15, LV_PART_MAIN);
     lv_obj_center(m_shutdownLabel);
 }
 
@@ -318,7 +325,6 @@ bool DisplayDriver::enterState(UiState s, int64_t now)
         ESP_LOGI(TAG, "enter state splash2");
         enableLvglAnimations(true);
         safe_screen_change(m_ui->ui_Splash2, LV_SCR_LOAD_ANIM_FADE_ON, 500, 0);
-        if (m_ui->ui_Splash1) { lv_obj_clean(m_ui->ui_Splash1); m_ui->ui_Splash1 = NULL; }
         break;
 
     case UiState::Wait:
@@ -329,44 +335,24 @@ bool DisplayDriver::enterState(UiState s, int64_t now)
 
     case UiState::Portal:
         ESP_LOGI(TAG, "enter state portal");
-        if (m_ui->ui_Splash2) { lv_obj_clean(m_ui->ui_Splash2); m_ui->ui_Splash2 = NULL; }
         enableLvglAnimations(true);
         safe_screen_change(m_ui->ui_PortalScreen, LV_SCR_LOAD_ANIM_FADE_ON, 500, 0);
         break;
 
     case UiState::Mining:
-        ESP_LOGI(TAG, "enter state mining");
-        if (m_ui->ui_Splash2) { lv_obj_clean(m_ui->ui_Splash2); m_ui->ui_Splash2 = NULL; }
+    case UiState::Asics:
+    case UiState::Pool:
+    case UiState::Power:
+    case UiState::Chain: {
+        const int idx = (int) m_state - (int) UiState::Mining;
+        ESP_LOGI(TAG, "enter page %d", idx);
         enableLvglAnimations(true);
-        if (previousState == UiState::GlobalStats) {
-            safe_screen_change(m_ui->ui_MiningScreen, LV_SCR_LOAD_ANIM_MOVE_LEFT, 350, 0);
-        } else {
-            safe_screen_change(m_ui->ui_MiningScreen, LV_SCR_LOAD_ANIM_FADE_ON, 500, 0);
-        }
+        // page to page slides; arriving from splash, setup or identify fades
+        const bool fromPage = previousState >= UiState::Mining && previousState <= UiState::Chain;
+        safe_screen_change(m_ui->page(idx), fromPage ? LV_SCR_LOAD_ANIM_MOVE_LEFT : LV_SCR_LOAD_ANIM_FADE_ON,
+                           fromPage ? 350 : 500, 0);
         break;
-
-    case UiState::SettingsScreen:
-        ESP_LOGI(TAG, "enter state settings screen");
-        enableLvglAnimations(true);
-        safe_screen_change(m_ui->ui_SettingsScreen, LV_SCR_LOAD_ANIM_MOVE_LEFT, 350, 0);
-        break;
-
-    case UiState::BTCScreen:
-        ESP_LOGI(TAG, "enter state btc screen");
-        enableLvglAnimations(true);
-        safe_screen_change(m_ui->ui_BTCScreen, LV_SCR_LOAD_ANIM_MOVE_LEFT, 350, 0);
-        break;
-
-    case UiState::GlobalStats:
-        ESP_LOGI(TAG, "enter state global stats");
-        enableLvglAnimations(true);
-        safe_screen_change(m_ui->ui_GlobalStats, LV_SCR_LOAD_ANIM_MOVE_LEFT, 350, 0);
-        break;
-    case UiState::ShowQR:
-        ESP_LOGI(TAG, "enter qr state");
-        enableLvglAnimations(true);
-        safe_screen_change(m_ui->ui_qrScreen, LV_SCR_LOAD_ANIM_FADE_ON, 500, 0);
-        break;
+    }
     case UiState::Identify:
         ESP_LOGI(TAG, "enter state identify (blink %lums)", m_identifyDuration_ms);
         break;
@@ -417,46 +403,18 @@ void DisplayDriver::updateState(int64_t now, bool btn1Press, bool btn2Press, boo
         break;
 
     case UiState::Mining:
+    case UiState::Asics:
+    case UiState::Pool:
+    case UiState::Power:
+    case UiState::Chain:
+        // button 2 toggles the backlight; button 1 wakes it, then steps through the pages
         if (ledControl(btn1Press, btn2Press)) {
             break;
         }
         if (btn1Press) {
             APIs_FETCHER.enableFetching();
-            enterState(UiState::SettingsScreen, now);
-        } else {
-            enterState(UiState::Mining, now);
-        }
-        break;
-    case UiState::SettingsScreen:
-        if (ledControl(btn1Press, btn2Press)) {
-            break;
-        }
-        if (btn1Press) {
-            enterState(UiState::BTCScreen, now);
-            APIs_FETCHER.enableFetching();
-        }
-        break;
-    case UiState::BTCScreen:
-        if (ledControl(btn1Press, btn2Press)) {
-            break;
-        }
-        if (btn1Press) {
-            enterState(UiState::GlobalStats, now);
-        }
-        break;
-    case UiState::GlobalStats:
-        if (ledControl(btn1Press, btn2Press)) {
-            break;
-        }
-        if (btn1Press) {
-            enterState(UiState::Mining, now);
-        }
-        break;
-    case UiState::ShowQR:
-        if (btn1Press || btn2Press) {
-            // abort enrollment
-            otp.disableEnrollment();
-            enterState(UiState::Mining, now);
+            const int next = ((int) m_state - (int) UiState::Mining + 1) % ConsoleUi::PAGE_COUNT;
+            enterState((UiState) ((int) UiState::Mining + next), now);
         }
         break;
     case UiState::Identify:
@@ -605,19 +563,6 @@ void DisplayDriver::handleUiQueueMessages(ui_msg_t &msg, int64_t tnow)
     if (xQueueReceive(g_ui_queue, &msg, 0) != pdTRUE) return;
 
     switch (msg.type) {
-        case UI_CMD_SHOW_QR: {
-            if (!otp.isEnrollmentActive()) {
-                ESP_LOGE(TAG, "no otp enrollment active");
-                break;
-            }
-            int size = 0;
-            uint8_t* qrBuf = otp.getQrCode(&size);
-            m_ui->createQRScreen(qrBuf, size);
-            if (m_ui->ui_qrScreen)
-                enterState(UiState::ShowQR, tnow);
-            m_isActiveOverlay = true;
-            break;
-        }
         case UI_CMD_HIDE_QR:
             m_isActiveOverlay = false;
             enterState(UiState::Mining, tnow);
@@ -832,245 +777,272 @@ lv_obj_t *DisplayDriver::initTDisplayS3(void)
     return scr;
 }
 
-void DisplayDriver::updateHashrate(System *module, StratumManager* manager, float power, int pool)
-{
-    char strData[20];
-    char strDataActive[20];
-
-    float hr = SYSTEM_MODULE.getCurrentHashrate() / 1000.0f;
-    float efficiency = (hr > 0) ? power / hr : 10000.0f;
-    float hashrate = SYSTEM_MODULE.getCurrentHashrate();
-    formatHashrate(strData, sizeof(strData), hashrate);
-
-    lv_label_set_text(m_ui->ui_lbHashrate, strData);    // Update hashrate
-
-    // let it toggle on the pool view page
-    if (manager && manager->isDualPool()) {
-        auto *m = static_cast<StratumManagerDualPool*>(manager);
-        float activeHashrate = m->getActivePoolHashrate(pool);
-        formatHashrate(strDataActive, sizeof(strDataActive), activeHashrate);
-        lv_label_set_text(m_ui->ui_lbHashrateSet, strDataActive); // Update hashrate
-    }
-
-    if (manager && manager->isFallback()) {
-        lv_label_set_text(m_ui->ui_lbHashrateSet, strData); // Update hashrate
-    }
-
-    lv_label_set_text(m_ui->ui_lblHashPrice, strData);  // Update hashrate
-
-    snprintf(strData, sizeof(strData), "%.1f", efficiency);
-    lv_label_set_text(m_ui->ui_lbEficiency, (efficiency < 10000.0f) ? strData : "n/a"); // Update eficiency label
-
-    snprintf(strData, sizeof(strData), "%.3fW", power);
-    lv_label_set_text(m_ui->ui_lbPower, strData); // Actualiza el label
-}
-
-void DisplayDriver::updateShares(StratumManager *manager, int pool)
-{
-    if (!manager) return;
-
-    char strData[20];
-
-    if (manager->isDualPool()) {
-        auto *manager = static_cast<StratumManagerDualPool*>(STRATUM_MANAGER);
-        snprintf(strData, sizeof(strData), "%lld/%lld", manager->getSharesAccepted(pool), manager->getSharesRejected(pool));
-        lv_label_set_text(m_ui->ui_lbShares, strData); // Update shares
-    }
-
-    if (manager->isFallback()) {
-        auto *manager = static_cast<StratumManagerFallback*>(STRATUM_MANAGER);
-        snprintf(strData, sizeof(strData), "%lld/%lld", manager->getSharesAccepted(), manager->getSharesRejected());
-        lv_label_set_text(m_ui->ui_lbShares, strData); // Update shares
-    }
-
-    lv_label_set_text(m_ui->ui_lbBestDifficulty, manager->getBestDiffString());    // Update Bestdifficulty
-    lv_label_set_text(m_ui->ui_lbBestDifficultySet, manager->getBestDiffString()); // Update Bestdifficulty
-}
-void DisplayDriver::updateTime(System *module)
-{
-    char strData[20];
-
-    // Calculate the uptime in seconds
-    // int64_t currentTimeTest = esp_timer_get_time() + (8 * 3600 * 1000000LL) + (1800 * 1000000LL);//(8 * 60 * 60 * 10000);
-    double uptime_in_seconds = (esp_timer_get_time() - module->getStartTime()) / 1000000;
-    int uptime_in_days = uptime_in_seconds / (3600 * 24);
-    int remaining_seconds = (int) uptime_in_seconds % (3600 * 24);
-    int uptime_in_hours = remaining_seconds / 3600;
-    remaining_seconds %= 3600;
-    int uptime_in_minutes = remaining_seconds / 60;
-    int current_seconds = remaining_seconds % 60;
-
-    snprintf(strData, sizeof(strData), "%dd %ih %im %is", uptime_in_days, uptime_in_hours, uptime_in_minutes, current_seconds);
-    lv_label_set_text(m_ui->ui_lbTime, strData); // Update label
-}
-
 void DisplayDriver::updateCurrentSettings(int pool)
 {
-    PThreadGuard lock(m_lvglMutex);
-    char strData[20];
-    if (m_ui->ui_SettingsScreen == NULL || !STRATUM_MANAGER)
-        return;
+    // the console pages show the settings with the live values (updateGlobalState)
+    (void) pool;
+}
 
+// Everything the console pages show, from the same sources as /api/v2/dashboard.
+// Runs on the system task without the LVGL lock.
+void DisplayDriver::gatherConsoleData(ConsoleData &d, int pool)
+{
+    static const ConsoleData s_empty; // reset without a 1.7 kB temporary on the system task's stack
+    d = s_empty;
     Board *board = SYSTEM_MODULE.getBoard();
+    History *history = SYSTEM_MODULE.getHistory();
+    StratumManager *mgr = STRATUM_MANAGER;
+    const bool shutdown = POWER_MANAGEMENT_MODULE.isShutdown();
 
-    if (STRATUM_MANAGER->isDualPool()) {
-        auto *manager = static_cast<StratumManagerDualPool*>(STRATUM_MANAGER);
-        manager->getPoolHost(pool, strData, sizeof(strData));
-        lv_label_set_text(m_ui->ui_lbPoolSet, strData); // Update label
-        snprintf(strData, sizeof(strData), "%d", manager->getPoolPort(pool));
-        lv_label_set_text(m_ui->ui_lbPortSet, strData); // Update label
-        snprintf(strData, sizeof(strData), "%d", pool + 1);
-        lv_label_set_text(m_ui->ui_lbPoolNr, strData);
+    d.uptimeSec = (uint32_t) ((esp_timer_get_time() - SYSTEM_MODULE.getStartTime()) / 1000000);
+    d.shutdown = shutdown;
+
+    // ---- hashrate: 10-minute average once it covers a minute, like the web dashboard ----
+    d.hrNow = shutdown ? 0.0f : SYSTEM_MODULE.getCurrentHashrate();
+    if (history && !shutdown) {
+        double gh10 = 0, gh1 = 0;
+        uint32_t cov10 = 0, cov1 = 0;
+        bool full10 = false, full1 = false;
+        history->getWindow(1, gh10, cov10, full10);
+        history->getWindow(0, gh1, cov1, full1);
+        if (cov10 >= 60 || full10) {
+            d.hr10m = (float) gh10;
+            d.hr10mWarming = !full10 && cov10 < 600;
+        } else {
+            d.hr10m = (float) gh1;
+            d.hr10mWarming = true;
+        }
     }
 
-    if (STRATUM_MANAGER->isFallback()) {
-        auto *manager = static_cast<StratumManagerFallback*>(STRATUM_MANAGER);
-        char host[64];
-        manager->getCurrentPoolHost(host, sizeof(host));
-        lv_label_set_text(m_ui->ui_lbPoolSet, host); // Update label
-        snprintf(strData, sizeof(strData), "%d", manager->getCurrentPoolPort());
-        lv_label_set_text(m_ui->ui_lbPortSet, strData); // Update label
+    // ---- asics ----
+    const int n = board->getAsicCount() < ConsoleData::MAX_ASICS ? board->getAsicCount() : ConsoleData::MAX_ASICS;
+    const int cores = board->getAsics() ? board->getAsics()->getSmallCoreCount() : 0;
+    AutoTuner::Summary tun = AUTO_TUNER.summary();
+    const float base = (tun.enabled && tun.base > 0) ? tun.base : (float) board->getAsicFrequency();
+    d.asicCount = n;
+    uint64_t totalShares = 0;
+    for (int i = 0; i < n; i++) totalShares += history ? history->getAsicShares(i) : 0;
+    for (int i = 0; i < n; i++) {
+        ConsoleAsic &a = d.asic[i];
+        a.freq = board->getChipFrequency(i);
+        a.trim = a.freq - base;
+        a.ghsExpected = cores > 0 ? a.freq * cores / 1000.0f : 0;
+        a.temp = board->getChipTemp(i);
+        a.shares = history ? history->getAsicShares(i) : 0;
+        if (!shutdown) {
+            a.ghs = HASHRATE_MONITOR.getChipHashrate(i);
+            const float err = HASHRATE_MONITOR.getChipErrorRate(i);
+            a.errPct = (a.ghs + err) > 0 ? err / (a.ghs + err) * 100.0f : 0.0f;
+        }
+        HashrateMonitor::ChipHealth hl;
+        if (HASHRATE_MONITOR.getChipHealth(i, hl)) {
+            a.health = hl.level;
+            a.vsPeersPct = hl.vsPeersPct;
+            a.vsPeersValid = hl.samples >= 12;
+            // shares against the split the clocks should give (the web's "vs even")
+            const double p = hl.shareExpPct > 0 ? hl.shareExpPct / 100.0 : 1.0 / n;
+            if (totalShares >= 20 && p > 0) {
+                a.sharesDevPct = (float) (((double) a.shares / ((double) totalShares * p) - 1.0) * 100.0);
+                a.sharesZ = hl.sharesZ;
+                a.sharesZValid = true;
+            }
+        }
+        d.hrExpected += a.ghsExpected;
+        if (a.temp > 0) d.chipTempEstimated = false;
     }
 
-    snprintf(strData, sizeof(strData), "%d", board->getAsicFrequency());
-    lv_label_set_text(m_ui->ui_lbFreqSet, strData); // Update label
-
-    snprintf(strData, sizeof(strData), "%d", board->getAsicVoltageMillis());
-    lv_label_set_text(m_ui->ui_lbVcoreSet, strData); // Update label
-
-    switch (m_tempControlMode) {
-        case 1:
-            lv_label_set_text(m_ui->ui_lbFanSet, "AUTO"); // Update label
-            break;
-        case 2:
-            lv_label_set_text(m_ui->ui_lbFanSet, "PID"); // Update label
-            break;
-        default:
-            snprintf(strData, sizeof(strData), "%d", m_fanSpeed);
-            lv_label_set_text(m_ui->ui_lbFanSet, strData); // Update label
-            break;
+    // ---- tuner / clocks ----
+    d.tunerOn = tun.enabled;
+    snprintf(d.tunerState, sizeof(d.tunerState), "%s", tun.state ? tun.state : "");
+    snprintf(d.tunerBlocker, sizeof(d.tunerBlocker), "%s", tun.blocker ? tun.blocker : "");
+    d.baseFreq = base;
+    d.coreMv = (tun.enabled && tun.mv > 0) ? tun.mv : board->getAsicVoltageMillis();
+    {
+        static AutoTuner::LcdStatus ts; // ~400 bytes: keep it off the system task's stack
+        ts = AutoTuner::LcdStatus();
+        AUTO_TUNER.lcdStatus(ts);
+        ConsoleTuner &t = d.tuner;
+        t.enabled = ts.enabled;
+        t.autoDisabled = ts.autoDisabled;
+        t.mode = ts.mode;
+        snprintf(t.state, sizeof(t.state), "%s", ts.state ? ts.state : "");
+        t.phaseLeftSec = ts.phaseLeftSec;
+        t.base = ts.base;
+        t.mv = ts.mv;
+        t.mvMeasured = ts.mvMeasured;
+        t.goodValid = ts.goodValid;
+        t.goodBase = ts.goodBase;
+        t.goodMv = ts.goodMv;
+        snprintf(t.blocker, sizeof(t.blocker), "%s", ts.blocker ? ts.blocker : "");
+        t.wFan = ts.wFan;
+        t.wPin = ts.wPin;
+        t.wTemp = ts.wTemp;
+        t.freqMin = ts.freqMin;
+        t.freqMax = ts.freqMax;
+        t.voltMin = ts.voltMin;
+        t.voltMax = ts.voltMax;
+        t.tempLimit = ts.tempLimit;
+        t.eventCount = ts.eventCount < ConsoleTuner::MAX_EVENTS ? ts.eventCount : ConsoleTuner::MAX_EVENTS;
+        for (int k = 0; k < t.eventCount; k++) {
+            t.ev[k].agoSec = ts.ev[k].agoSec;
+            snprintf(t.ev[k].text, sizeof(t.ev[k].text), "%s", ts.ev[k].text);
+        }
+        // markers on the power page: where the tuner stops
+        d.tunerVrCap = ts.enabled ? (float) ts.vrTempLimit : 0.0f;
+        d.tunerChipCap = ts.enabled ? (float) ts.tempLimit : 0.0f;
     }
-}
 
+    // ---- pool ----
+    auto fillGbt = [&](ConsoleGbt &g, int pool) {
+        StratumTaskGbt::Status s;
+        g = ConsoleGbt();
+        if (!mgr || !mgr->getGbtStatus(pool, s)) return;
+        const int64_t now = esp_timer_get_time();
+        g.on = true;
+        g.longPoll = s.longPoll;
+        g.emptyJob = s.emptyJob;
+        g.height = s.height;
+        g.txCount = s.txCount;
+        g.templateKb = s.templateKb;
+        g.fetchMs = s.fetchMs;
+        g.fees = s.fees;
+        g.reward = s.coinbaseValue;
+        g.templateAgeS = s.templateUs ? (int32_t) ((now - s.templateUs) / 1000000) : -1;
+        g.nodeAgeS = s.nodeUs ? (int32_t) ((now - s.nodeUs) / 1000000) : -1;
+        g.submitted = s.blocksSubmitted;
+        g.accepted = s.blocksAccepted;
+        strlcpy(g.lastError, s.lastError, sizeof(g.lastError)); // the LCD row cuts it anyway
+    };
+    if (mgr) {
+        d.dualPool = mgr->isDualPool();
+        if (mgr->isDualPool()) {
+            // dual pool: both pools mine at once, the pool page shows them side by side
+            auto *m = static_cast<StratumManagerDualPool *>(mgr);
+            for (int p = 0; p < 2; p++) {
+                StratumManagerDualPool::PoolSnapshot ps;
+                m->getPoolSnapshot(p, ps);
+                ConsolePool &q = d.pool[p];
+                q.connected = ps.connected;
+                snprintf(q.host, sizeof(q.host), "%s", ps.host);
+                q.port = ps.port;
+                q.split = ps.split;
+                q.diff = ps.diff;
+                q.accepted = ps.accepted;
+                q.rejected = ps.rejected;
+                q.pingMs = ps.pingMs;
+                q.pingLossPct = ps.pingLossPct;
+                q.best = ps.best;
+                q.responseMs = SHARE_METRICS.getResponseAvgMs(p);
+                fillGbt(q.gbt, p);
+                if (mgr->getChainCheck(p).status == StratumManager::CHAIN_MISMATCH) d.chainMismatch = true;
+            }
+            d.poolIndex = 0;
+            snprintf(d.poolHost, sizeof(d.poolHost), "%s", d.pool[0].host);
+            d.poolPort = d.pool[0].port;
+            d.accepted = mgr->getSharesAccepted();
+            d.rejected = mgr->getSharesRejected();
+        } else if (mgr->isFallback()) {
+            auto *m = static_cast<StratumManagerFallback *>(mgr);
+            d.poolIndex = mgr->isUsingFallback() ? 1 : 0;
+            m->getCurrentPoolHost(d.poolHost, sizeof(d.poolHost)); // copy: freed when settings reload
+            d.poolPort = m->getCurrentPoolPort();
+            d.accepted = mgr->getSharesAccepted();
+            d.rejected = mgr->getSharesRejected();
+            if (mgr->getChainCheck(d.poolIndex).status == StratumManager::CHAIN_MISMATCH) d.chainMismatch = true;
+        }
+        d.poolConnected = mgr->isAnyConnected();
+        d.poolDiff = mgr->getPoolDifficulty();
+        d.bestSession = (double) mgr->getBestSessionDiff();
+        d.bestAll = (double) mgr->getBestDiff();
+        d.blocksSession = mgr->getFoundBlocks();
+        d.blocksTotal = mgr->getTotalFoundBlocks();
+        d.netDiff = mgr->getNetworkDifficulty();
+        fillGbt(d.gbt, d.poolIndex);
+    }
+    snprintf(d.worker, sizeof(d.worker), "%s", m_worker[d.poolIndex & 1]);
+    d.responseMs = SHARE_METRICS.getResponseAvgMs(d.poolIndex);
+    {
+        // same pool as the web dashboard's ping row (the active one)
+        d.pingMs = (float) get_last_ping_rtt();
+        const float loss = (float) get_recent_ping_loss();
+        d.pingLossPct = loss <= 1.0f ? loss * 100.0f : loss;
+    }
+    const int64_t lastAcc = SHARE_METRICS.getLastAcceptUs();
+    d.lastShareAgeSec = lastAcc ? (int32_t) ((esp_timer_get_time() - lastAcc) / 1000000) : -1;
 
-void DisplayDriver::updateBTCprice(void)
-{
-    char price_str[32];
+    // ---- power & cooling ----
+    d.pin = POWER_MANAGEMENT_MODULE.getPower();
+    d.pinMax = board->getMaxPin();
+    d.vin = POWER_MANAGEMENT_MODULE.getVoltage() / 1000.0f;
+    d.vinMin = board->getMinVin();
+    d.vinMax = board->getMaxVin();
+    d.iin = POWER_MANAGEMENT_MODULE.getCurrent() / 1000.0f;
+    d.iinMax = board->getMaxCurrentA();
+    const float vs = POWER_MANAGEMENT_MODULE.getVoutSmoothed();
+    d.vcoreMv = (vs > 0.1f ? vs : board->getVout()) * 1000.0f;
+    d.vcoreSetMv = (float) d.coreMv;
+    d.vcoreMaxMv = (float) board->getAbsMaxAsicVoltageMillis();
+    d.chipTemp = POWER_MANAGEMENT_MODULE.getChipTempMax();
+    d.chipLimit = (float) Config::getOverheatTemp();
+    d.vrTemp = POWER_MANAGEMENT_MODULE.getVRTemp();
+    d.vrTempInt = POWER_MANAGEMENT_MODULE.getVRTempInt();
+    {
+        const uint16_t vrOff = POWER_MANAGEMENT_MODULE.getFanController().getOverheatTemp(1);
+        d.vrLimit = vrOff > 0 ? (float) vrOff : 70.0f;
+    }
+    d.numFans = board->getNumFans() < 2 ? board->getNumFans() : 2;
+    for (int f = 0; f < d.numFans; f++) {
+        d.fanRpm[f] = POWER_MANAGEMENT_MODULE.getFanRPM(f);
+        d.fanPct[f] = POWER_MANAGEMENT_MODULE.getFanPerc(f);
+    }
 
-    if ((m_state != UiState::BTCScreen) && (m_btcPrice != 0))
-        return;
+    // ---- network ----
+    {
+        PThreadGuard lock(m_lvglMutex); // m_ipText is written by updateIpAddress()
+        snprintf(d.ip, sizeof(d.ip), "%s", m_ipText);
+        d.eth = m_eth;
+        d.can = m_can;
+    }
+    d.rssi = SYSTEM_MODULE.get_wifi_rssi();
+    snprintf(d.hostname, sizeof(d.hostname), "%s", m_hostname);
 
-    m_btcPrice = APIs_FETCHER.getPrice();
-    snprintf(price_str, sizeof(price_str), "%u$", m_btcPrice);
-    lv_label_set_text(m_ui->ui_lblBTCPrice, price_str); // Update label
-}
-
-void DisplayDriver::updateGlobalMiningStats(void)
-{
-    char strData[32];
-
-    if ((m_state != UiState::GlobalStats) && (m_blockHeight != 0))
-        return;
-
-
-    m_blockHeight = APIs_FETCHER.getBlockHeight();
-    snprintf(strData, sizeof(strData), "%lu", m_blockHeight);
-    lv_label_set_text(m_ui->ui_lblBlock, strData); // Update label
-
-    snprintf(strData, sizeof(strData), "%lu", APIs_FETCHER.getBlocksToHalving());
-    lv_label_set_text(m_ui->ui_lblBlocksToHalving, strData); // Update label
-
-    snprintf(strData, sizeof(strData), "%lu%%", APIs_FETCHER.getHalvingPercent());
-    lv_label_set_text(m_ui->ui_lblHalvingPercent, strData); // Update label
-
-    snprintf(strData, sizeof(strData), "%llu", APIs_FETCHER.getNetHash());
-    lv_label_set_text(m_ui->ui_lblGlobalHash, strData); // Update label
-
-    snprintf(strData, sizeof(strData), "%lluT", APIs_FETCHER.getNetDifficulty());
-    lv_label_set_text(m_ui->ui_lblDifficulty, strData); // Update label
-
-    snprintf(strData, sizeof(strData), "%lu", APIs_FETCHER.getLowestFee());
-    lv_label_set_text(m_ui->ui_lbllowFee, strData); // Update label
-
-    snprintf(strData, sizeof(strData), "%lu", APIs_FETCHER.getMidFee());
-    lv_label_set_text(m_ui->ui_lblmedFee, strData); // Update label
-
-    snprintf(strData, sizeof(strData), "%lu", APIs_FETCHER.getFastestFee());
-    lv_label_set_text(m_ui->ui_lblhighFee, strData); // Update label
+    // ---- bitcoin network ----
+    d.price = APIs_FETCHER.getPrice();
+    d.blockHeight = APIs_FETCHER.getBlockHeight();
+    d.blocksToHalving = APIs_FETCHER.getBlocksToHalving();
+    d.netHashHs = APIs_FETCHER.getNetHashHs();
+    if (d.netDiff <= 0) d.netDiff = APIs_FETCHER.getNetDifficultyRaw();
+    d.feeFast = APIs_FETCHER.getFastestFee();
+    d.feeMid = APIs_FETCHER.getMidFee();
+    d.feeLow = APIs_FETCHER.getLowestFee();
+    (void) pool;
 }
 
 void DisplayDriver::updateGlobalState(int pool)
 {
+    if (!m_ui) return;
+    gatherConsoleData(m_data, pool);
     PThreadGuard lock(m_lvglMutex);
-    char strData[20];
-
-    if (m_ui->ui_MiningScreen == NULL)
-        return;
-    if (m_ui->ui_SettingsScreen == NULL)
-        return;
-
-    // snprintf(strData, sizeof(strData), "%.0f", power_management->chip_temp);
-    snprintf(strData, sizeof(strData), "%.0f", POWER_MANAGEMENT_MODULE.getChipTempMax());
-    lv_label_set_text(m_ui->ui_lbTemp, strData);       // Update label
-    lv_label_set_text(m_ui->ui_lblTempPrice, strData); // Update label
-
-    snprintf(strData, sizeof(strData), "%d", POWER_MANAGEMENT_MODULE.getFanRPM(0));
-    lv_label_set_text(m_ui->ui_lbRPM, strData); // Update label
-
-    snprintf(strData, sizeof(strData), "%.3fW", POWER_MANAGEMENT_MODULE.getPower());
-    lv_label_set_text(m_ui->ui_lbPower, strData); // Update label
-
-    snprintf(strData, sizeof(strData), "%imA", (int) POWER_MANAGEMENT_MODULE.getCurrent());
-    lv_label_set_text(m_ui->ui_lbIntensidad, strData); // Update label
-
-    snprintf(strData, sizeof(strData), "%imV", (int) POWER_MANAGEMENT_MODULE.getVoltage());
-    lv_label_set_text(m_ui->ui_lbVinput, strData); // Update label
-
-    updateTime(&SYSTEM_MODULE);
-    updateShares(STRATUM_MANAGER, pool);
-    updateHashrate(&SYSTEM_MODULE, STRATUM_MANAGER, POWER_MANAGEMENT_MODULE.getPower(), pool);
-    updateBTCprice();
-    updateGlobalMiningStats();
-
-    Board *board = SYSTEM_MODULE.getBoard();
-    uint16_t vcore = (int) (board->getVout() * 1000.0f);
-    snprintf(strData, sizeof(strData), "%umV", vcore);
-    lv_label_set_text(m_ui->ui_lbVcore, strData); // Update label
+    m_ui->m_console.update(m_data);
 }
 
 void DisplayDriver::updateIpAddress(const char *ip_address_str)
 {
     PThreadGuard lock(m_lvglMutex);
-    if (m_ui->ui_MiningScreen == NULL)
-        return;
-    if (m_ui->ui_SettingsScreen == NULL)
-        return;
-
-    lv_label_set_text(m_ui->ui_lbIP, ip_address_str);    // Update label
-    lv_label_set_text(m_ui->ui_lbIPSet, ip_address_str); // Update label
+    snprintf(m_ipText, sizeof(m_ipText), "%s", ip_address_str ? ip_address_str : "");
 }
 
 void DisplayDriver::setNetworkIcon(bool eth_connected)
 {
-    if (m_ui->ui_imgNet == nullptr)
-        return;
-
-    if (eth_connected)
-    {
-        lv_img_set_src(m_ui->ui_imgNet, &ui_img_eth_png);
-    }
-    else
-    {
-        lv_img_set_src(m_ui->ui_imgNet, &ui_img_wifi_png);
-    }
+    PThreadGuard lock(m_lvglMutex);
+    m_eth = eth_connected;
+    m_can = false;
 }
 
 void DisplayDriver::setCanIcon()
 {
-    if (m_ui->ui_imgNet == nullptr)
-        return;
-
-    lv_img_set_src(m_ui->ui_imgNet, &ui_img_can_png);
+    PThreadGuard lock(m_lvglMutex);
+    m_can = true;
 }
 
 void DisplayDriver::logMessage(const char *message)
@@ -1094,15 +1066,14 @@ void DisplayDriver::portalScreen(const char *message)
 {
     PThreadGuard lock(m_lvglMutex);
     strlcpy(m_portalWifiName, message, sizeof(m_portalWifiName));
-    lv_label_set_text(m_ui->ui_lbSSID, m_portalWifiName);
+    m_ui->m_console.setPortal(m_portalWifiName);
     enterState(UiState::Portal, now_us());
 }
 
 void DisplayDriver::updateWifiStatus(const char *message)
 {
     PThreadGuard lock(m_lvglMutex);
-    if (m_ui->ui_lbConnect != NULL)
-        lv_label_set_text(m_ui->ui_lbConnect, message); // Actualiza el label
+    m_ui->m_console.setConnectStatus(message);
     refreshScreen();
 }
 

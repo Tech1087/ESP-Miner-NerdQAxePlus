@@ -1,0 +1,1737 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>NerdQX Console</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* NerdQX Console — single-file web UI served from the miner's SPIFFS.
+   Layout: one dark "screen" (like an instrument panel behind glass), sections marked by
+   small amber squares and hairlines instead of boxed cards. Amber = this machine,
+   seafoam = the Bitcoin network. Palette sampled from the reference image.
+   No framework and no build step: edit this file, rebuild www.bin. */
+@font-face { font-family: "Chakra Petch"; font-weight: 400; font-display: swap; src: url("fonts/chakra-regular.woff2") format("woff2"); }
+@font-face { font-family: "Chakra Petch"; font-weight: 500; font-display: swap; src: url("fonts/chakra-medium.woff2") format("woff2"); }
+@font-face { font-family: "Chakra Petch"; font-weight: 600; font-display: swap; src: url("fonts/chakra-semibold.woff2") format("woff2"); }
+
+:root {
+  --void: #080807;          /* outside the screen */
+  --screen: #121211;        /* screen surface */
+  --screen-hi: #1b1b19;     /* glare corner */
+  --well: #0d0d0c;          /* inputs, bar tracks */
+  --line: #2a2a27;
+  --line-soft: #1f1f1d;
+  --fg: #dcd8cf;
+  --fg-dim: #8a8b86;
+  --fg-faint: #5d5e5a;
+  --amber: #e08a1e;
+  --amber-deep: #b8650a;
+  --amber-glow: rgba(224, 138, 30, .42);
+  --amber-wash: rgba(224, 138, 30, .10);
+  --mint: #78d8c8;
+  --mint-deep: #4fa596;
+  --mint-glow: rgba(120, 216, 200, .35);
+  --mint-wash: rgba(120, 216, 200, .09);
+  --warn: #e7c44a;
+  --crit: #ef5b4c;
+  --stripe: #3a3a36;
+  --ui: "Chakra Petch", "Bahnschrift", "DIN Alternate", "Segoe UI", system-ui, sans-serif;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html { background: var(--void); }
+body {
+  margin: 0;
+  background:
+    radial-gradient(1200px 700px at 100% -10%, var(--screen-hi), transparent 60%),
+    var(--screen);
+  color: var(--fg);
+  font-family: var(--ui);
+  font-size: 14px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  min-height: 100vh;
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+a { color: var(--mint); }
+[hidden] { display: none !important; }
+:focus-visible { outline: 1px solid var(--amber); outline-offset: 2px; }
+
+.wrap {
+  max-width: 1360px; margin: 0 auto;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 0 48px;
+}
+
+/* ---------- top bar ---------- */
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 20; background: var(--screen); }
+.top {
+  position: sticky; top: env(safe-area-inset-top, 0px); z-index: 15;
+  background: color-mix(in srgb, var(--screen) 92%, transparent);
+  backdrop-filter: blur(6px);
+  border-bottom: 1px solid var(--line);
+}
+.top .wrap { display: flex; align-items: center; gap: 18px; padding-block: 10px; flex-wrap: wrap; }
+.mark { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.mark b { font-size: 19px; font-weight: 600; letter-spacing: .14em; color: var(--fg); }
+.mark b span { color: var(--amber); text-shadow: 0 0 14px var(--amber-glow); }
+.mark small { color: var(--fg-faint); font-size: 11px; letter-spacing: .06em; }
+nav.tabs { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; flex: 1 1 auto; min-width: 0; }
+nav.tabs::-webkit-scrollbar { display: none; }
+nav.tabs a {
+  text-decoration: none; color: var(--fg-dim); font-size: 12px; font-weight: 500;
+  letter-spacing: .14em; text-transform: uppercase; padding: 8px 12px; white-space: nowrap;
+  border-bottom: 2px solid transparent;
+}
+nav.tabs a:hover { color: var(--fg); }
+nav.tabs a.on { color: var(--amber); border-bottom-color: var(--amber); text-shadow: 0 0 12px var(--amber-glow); }
+.chips { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.chip {
+  display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 10px;
+  border: 1px solid var(--line); font-size: 12px; color: var(--fg-dim); white-space: nowrap;
+}
+.chip.demo { border-color: var(--amber-deep); color: var(--amber); background: var(--amber-wash); }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--mint); box-shadow: 0 0 8px var(--mint-glow); flex: none; }
+.dot.warn { background: var(--warn); box-shadow: 0 0 8px var(--warn); }
+.aside.warn { color: var(--warn); }
+.dot.crit { background: var(--crit); box-shadow: 0 0 8px var(--crit); }
+.dot.pulse { animation: pulse 2.6s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .35 } }
+
+/* ---------- buttons & form controls ---------- */
+.btn {
+  height: 30px; padding: 0 14px; border: 1px solid var(--line); background: transparent;
+  color: var(--fg-dim); font-size: 12px; font-weight: 500; letter-spacing: .1em; text-transform: uppercase;
+  cursor: pointer; white-space: nowrap;
+}
+.btn:hover { color: var(--fg); border-color: var(--fg-faint); }
+.btn.primary { border-color: var(--amber-deep); color: var(--amber); background: var(--amber-wash); }
+.btn.primary:hover { color: #fff; border-color: var(--amber); box-shadow: 0 0 14px var(--amber-glow); }
+.btn.danger { border-color: color-mix(in srgb, var(--crit) 55%, var(--line)); color: var(--crit); }
+.btn.armed { background: color-mix(in srgb, var(--crit) 18%, transparent); color: #fff; border-color: var(--crit); }
+.btn:disabled { opacity: .45; cursor: default; }
+
+/* ---------- banner ---------- */
+.banner { margin-top: 14px; padding: 9px 14px; border-left: 2px solid var(--crit); background: color-mix(in srgb, var(--crit) 10%, transparent); font-size: 13px; }
+.banner.warn { border-left-color: var(--warn); background: color-mix(in srgb, var(--warn) 9%, transparent); }
+.banner.info { border-left-color: var(--mint); background: var(--mint-wash); }
+
+/* ---------- grid + section heads ---------- */
+.grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 0 28px; margin-top: 8px; }
+.sec { padding-block: 22px 6px; border-top: 1px solid var(--line-soft); min-width: 0; }
+.s3 { grid-column: span 3; } .s4 { grid-column: span 4; } .s5 { grid-column: span 5; }
+.s6 { grid-column: span 6; } .s7 { grid-column: span 7; } .s8 { grid-column: span 8; } .s12 { grid-column: span 12; }
+.hd { display: flex; align-items: center; gap: 9px; margin: 0 0 16px; min-width: 0; }
+.hd h2 { margin: 0; font-size: 11px; font-weight: 600; letter-spacing: .16em; text-transform: uppercase; color: var(--fg-dim); white-space: nowrap; }
+.hd::before { content: ""; width: 6px; height: 6px; background: var(--amber); box-shadow: 0 0 8px var(--amber-glow); flex: none; }
+.hd.net::before { background: var(--mint); box-shadow: 0 0 8px var(--mint-glow); }
+.hd .aside { margin-left: auto; font-size: 11px; color: var(--fg-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.lbl { font-size: 10px; font-weight: 500; letter-spacing: .16em; text-transform: uppercase; color: var(--fg-faint); }
+
+/* ---------- big readout ---------- */
+.big { font-size: 64px; font-weight: 500; line-height: .95; letter-spacing: -.01em; color: var(--amber); text-shadow: 0 0 26px var(--amber-glow); }
+.big small { font-size: 18px; color: var(--fg-dim); text-shadow: none; margin-left: 6px; letter-spacing: .06em; }
+.subline { margin-top: 10px; display: flex; gap: 22px; flex-wrap: wrap; font-size: 12px; color: var(--fg-dim); }
+.subline b { color: var(--fg); font-weight: 500; }
+
+/* striated horizontal bars (averages, fans, board) */
+.hbars { display: grid; gap: 10px; margin-top: 22px; }
+.hbar { display: grid; grid-template-columns: 44px minmax(0, 1fr) minmax(84px, auto); align-items: center; gap: 12px; font-size: 12px; }
+.hbar .k { color: var(--fg-faint); letter-spacing: .1em; text-transform: uppercase; font-size: 10px; }
+.hbar .v { text-align: right; color: var(--fg); white-space: nowrap; }
+.hbar.partial .v { color: var(--fg-dim); }
+.hbar.partial .track i { opacity: .55; }
+.track { height: 8px; background: repeating-linear-gradient(90deg, var(--stripe) 0 2px, transparent 2px 4px); position: relative; }
+.track i { position: absolute; inset: 0 auto 0 0; background: repeating-linear-gradient(90deg, var(--amber) 0 2px, transparent 2px 4px); filter: drop-shadow(0 0 4px var(--amber-glow)); }
+.track.mint i { background: repeating-linear-gradient(90deg, var(--mint) 0 2px, transparent 2px 4px); filter: drop-shadow(0 0 4px var(--mint-glow)); }
+.track.warn i { background: repeating-linear-gradient(90deg, var(--warn) 0 2px, transparent 2px 4px); filter: none; }
+.track.crit i { background: repeating-linear-gradient(90deg, var(--crit) 0 2px, transparent 2px 4px); filter: none; }
+.track b { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--mint); }
+.hbar .v.warn { color: var(--warn); }
+.hbar .v.crit { color: var(--crit); }
+
+/* ---------- ring gauges ---------- */
+.rings { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: start; }
+.ring { position: relative; width: 100%; max-width: 172px; margin: 0 auto; aspect-ratio: 1; }
+.ring svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.ring .trk { stroke: var(--stripe); }
+.ring .val { stroke: var(--amber); filter: drop-shadow(0 0 5px var(--amber-glow)); transition: stroke-dasharray .6s ease; }
+.ring .val.mint { stroke: var(--mint); filter: drop-shadow(0 0 5px var(--mint-glow)); }
+.ring .val.warn { stroke: var(--warn); } .ring .val.crit { stroke: var(--crit); }
+.ring .tick { stroke: var(--line); }
+.ring .c { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; }
+.ring .c b { font-size: 34px; font-weight: 500; line-height: 1; color: var(--fg); }
+.ring .c b small { font-size: 13px; color: var(--fg-dim); margin-left: 2px; }
+.ring .c span { font-size: 10px; letter-spacing: .16em; text-transform: uppercase; color: var(--fg-faint); margin-top: 6px; }
+.ringcap { text-align: center; font-size: 11px; color: var(--fg-dim); margin-top: 8px; }
+.ringcap em { font-style: normal; color: var(--fg); }
+
+/* ---------- ASIC bars ---------- */
+.asics { display: grid; grid-template-columns: repeat(var(--n, 4), minmax(0, 1fr)); gap: 18px; }
+.chipcol { min-width: 0; }
+.vfield { position: relative; height: 170px;
+  background: repeating-linear-gradient(0deg, var(--line-soft) 0 1px, transparent 1px 42.5px); border-bottom: 1px solid var(--line); }
+.vbar { position: absolute; left: 50%; bottom: 0; top: 0; width: 54px; transform: translateX(-50%);
+  background: repeating-linear-gradient(90deg, var(--stripe) 0 2px, transparent 2px 5px); }
+.vbar i { position: absolute; left: 0; right: 0; bottom: 0; background: repeating-linear-gradient(90deg, var(--amber) 0 2px, transparent 2px 5px); filter: drop-shadow(0 0 6px var(--amber-glow)); transition: height .6s ease; }
+.vbar i::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--amber); box-shadow: 0 0 10px var(--amber); }
+.vbar i.warn { background: repeating-linear-gradient(90deg, var(--warn) 0 2px, transparent 2px 5px); }
+.vbar i.warn::after { background: var(--warn); box-shadow: 0 0 10px var(--warn); }
+.vbar i.crit { background: repeating-linear-gradient(90deg, var(--crit) 0 2px, transparent 2px 5px); }
+.vbar i.crit::after { background: var(--crit); box-shadow: 0 0 10px var(--crit); }
+.vfield .exp { position: absolute; left: 0; right: 0; border-top: 1px dashed var(--mint); opacity: .75; }
+.chiphr { font-size: 24px; font-weight: 500; line-height: 1; margin-bottom: 12px; text-align: center; }
+.chiphr small { font-size: 11px; color: var(--fg-dim); margin-left: 3px; letter-spacing: .06em; }
+.chipcol .name { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; font-size: 11px; letter-spacing: .12em; color: var(--fg-dim); text-transform: uppercase; }
+.flag { font-size: 9px; letter-spacing: .14em; padding: 2px 6px; border: 1px solid currentColor; }
+.flag.ok { color: var(--mint); } .flag.warn { color: var(--warn); } .flag.crit { color: var(--crit); }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin-top: 8px; font-size: 12px; }
+.kv dt { color: var(--fg-faint); } .kv dd { margin: 0; text-align: right; }
+.legend { margin-top: 14px; font-size: 11px; color: var(--fg-faint); display: flex; gap: 16px; flex-wrap: wrap; }
+.legend i { display: inline-block; width: 14px; border-top: 1px dashed var(--mint); vertical-align: middle; margin-right: 6px; }
+.poolhd { margin: 12px 0 2px; font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--amber); }
+.poolhd:first-child { margin-top: 0; }
+.poolhd span { text-transform: none; letter-spacing: .02em; }
+.tunerline { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--fg-dim); line-height: 1.5; }
+.tunerline b { color: var(--amber); font-weight: 500; letter-spacing: .04em; }
+.tunerline a { color: var(--mint); }
+.potential { border: 1px solid var(--line); border-left: 2px solid var(--mint); padding: 12px 14px; font-size: 12px; color: var(--fg-dim); line-height: 1.55; }
+.potential h3 { margin: 0 0 6px; font-size: 10.5px; letter-spacing: .14em; text-transform: uppercase; color: var(--mint); font-weight: 500; }
+.potential b { color: var(--fg); font-weight: 500; }
+.potential .row { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; border-bottom: 1px dashed var(--line); }
+.potential .row:last-of-type { border-bottom: 0; }
+.potential p { margin: 8px 0 0; }
+.tstat { margin-top: 16px; font-size: 12px; }
+.tstat .pill { display: inline-block; padding: 1px 8px; border: 1px solid var(--line); color: var(--fg); font-size: 10.5px; letter-spacing: .1em; text-transform: uppercase; }
+.tstat .pill.on { border-color: var(--amber-deep); color: var(--amber); }
+.tstat .ev { list-style: none; margin: 8px 0 0; padding: 0; max-height: 220px; overflow-y: auto; }
+.tstat .ev li { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 10px; padding: 4px 0; border-bottom: 1px solid var(--line); color: var(--fg-dim); }
+.tstat .ev li span:first-child { color: var(--fg-faint); }
+.tstat table td, .tstat table th { padding: 6px 8px; }
+.ctl input.short:disabled, .ctl .btn:disabled { opacity: .45; }
+
+/* donut */
+.donut { position: relative; width: 100%; max-width: 230px; margin: 4px auto 0; aspect-ratio: 1; }
+.donut svg { width: 100%; height: 100%; display: block; }
+.donut .c { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; }
+.donut .c b { font-size: 40px; font-weight: 500; line-height: 1; }
+.donut .c span { font-size: 10px; letter-spacing: .16em; text-transform: uppercase; color: var(--fg-faint); margin-top: 6px; }
+.dlegend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; margin-top: 16px; font-size: 12px; }
+.dlegend div { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.dlegend i { width: 8px; height: 8px; flex: none; }
+.dlegend span { color: var(--fg-dim); flex: 1 1 auto; } .dlegend b { font-weight: 500; }
+
+/* ---------- key/value lists ---------- */
+.list { display: grid; }
+.row { display: flex; align-items: baseline; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--line-soft); font-size: 13px; min-width: 0; }
+.row:last-child { border-bottom: 0; }
+.row .k { color: var(--fg-dim); flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row .v { text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 64%; }
+.v.amber { color: var(--amber); text-shadow: 0 0 10px var(--amber-glow); }
+.v.mint { color: var(--mint); } .v.ok { color: var(--mint); } .v.warn { color: var(--warn); } .v.crit { color: var(--crit); }
+.v.dim { color: var(--fg-faint); }
+
+/* fee tiles + blocks */
+.fees { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+.fee { border: 1px solid var(--line); padding: 10px 6px 8px; text-align: center; }
+.fee b { display: block; font-size: 24px; font-weight: 500; color: var(--mint); text-shadow: 0 0 12px var(--mint-glow); line-height: 1.1; }
+.fee span { font-size: 9px; letter-spacing: .16em; text-transform: uppercase; color: var(--fg-faint); }
+.blocks { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 12px; }
+.blk { border: 1px solid var(--line); padding: 10px 12px 12px; min-width: 0; position: relative; }
+.blk .h { font-size: 17px; font-weight: 500; color: var(--mint); }
+.blk .p { font-size: 11px; color: var(--fg-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.blk .m { font-size: 11px; color: var(--fg-faint); margin-top: 8px; display: grid; gap: 1px; }
+.blk .fill { height: 4px; margin-top: 10px; background: repeating-linear-gradient(90deg, var(--stripe) 0 2px, transparent 2px 4px); position: relative; }
+.blk .fill i { position: absolute; inset: 0 auto 0 0; background: repeating-linear-gradient(90deg, var(--mint) 0 2px, transparent 2px 4px); }
+.blk.next { border-style: dashed; border-color: var(--amber-deep); }
+.blk.next .h { color: var(--amber); }
+.empty { font-size: 12px; color: var(--fg-faint); padding: 6px 0; }
+
+footer.dev { margin-top: 26px; padding-top: 14px; border-top: 1px solid var(--line-soft); display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 11px; color: var(--fg-faint); }
+footer.dev b { color: var(--fg-dim); font-weight: 500; }
+
+/* ---------- forms (settings) ---------- */
+.form { display: grid; gap: 14px; }
+.field { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 6px 16px; align-items: center; }
+.field > label { font-size: 12px; color: var(--fg-dim); }
+.field .help { grid-column: 2; font-size: 11px; color: var(--fg-faint); margin-top: -2px; }
+.field .help code { font-size: 10.5px; color: var(--fg-dim); word-break: break-all; }
+.field .ctl { display: flex; gap: 8px; align-items: center; min-width: 0; flex-wrap: wrap; }
+input[type=text], input[type=number], input[type=password], input[type=url], select {
+  height: 32px; padding: 0 10px; background: var(--well); border: 1px solid var(--line); color: var(--fg);
+  width: 100%; min-width: 0; border-radius: 0;
+}
+input:focus, select:focus { outline: none; border-color: var(--amber-deep); box-shadow: 0 0 0 1px var(--amber-deep), 0 0 12px var(--amber-glow); }
+input.short { width: 110px; flex: none; }
+.field .ctl > input:not(.short):not([type=range]) { flex: 1 1 220px; width: auto; max-width: 620px; }
+input[type=range] { width: 100%; accent-color: var(--amber); }
+.unit { font-size: 12px; color: var(--fg-faint); }
+.sw { position: relative; display: inline-flex; align-items: center; gap: 10px; cursor: pointer; font-size: 13px; color: var(--fg-dim); }
+.sw input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.sw .knob { width: 34px; height: 18px; border: 1px solid var(--line); background: var(--well); position: relative; flex: none; transition: border-color .15s; }
+.sw .knob::after { content: ""; position: absolute; top: 3px; left: 3px; width: 10px; height: 10px; background: var(--fg-faint); transition: transform .15s, background .15s; }
+.sw input:checked + .knob { border-color: var(--amber-deep); }
+.sw input:checked + .knob::after { transform: translateX(16px); background: var(--amber); box-shadow: 0 0 8px var(--amber-glow); }
+.sw input:focus-visible + .knob { outline: 1px solid var(--amber); outline-offset: 2px; }
+.seg { display: inline-flex; border: 1px solid var(--line); }
+.seg button { border: 0; background: transparent; color: var(--fg-dim); height: 30px; padding: 0 12px; cursor: pointer; font-size: 12px; letter-spacing: .08em; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button.on { background: var(--amber-wash); color: var(--amber); }
+.subtabs { display: flex; gap: 2px; margin-bottom: 16px; border-bottom: 1px solid var(--line-soft); }
+.subtabs button { background: transparent; border: 0; border-bottom: 2px solid transparent; color: var(--fg-dim); padding: 6px 12px; cursor: pointer; letter-spacing: .12em; text-transform: uppercase; font-size: 11px; }
+.subtabs button.on { color: var(--amber); border-bottom-color: var(--amber); }
+.note { font-size: 12px; color: var(--fg-faint); }
+.note.warn { color: var(--warn); }
+.savebar {
+  position: sticky; bottom: 0; z-index: 12; margin-top: 18px;
+  padding-block: 12px calc(12px + env(safe-area-inset-bottom, 0px));
+  background: color-mix(in srgb, var(--screen) 94%, transparent); border-top: 1px solid var(--amber-deep);
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+}
+.savebar .msg { flex: 1 1 auto; font-size: 12px; color: var(--fg-dim); min-width: 0; }
+.scan { display: grid; gap: 4px; margin-top: 6px; max-height: 220px; overflow-y: auto; grid-column: 2; }
+.scan button { text-align: left; background: var(--well); border: 1px solid var(--line-soft); padding: 6px 10px; cursor: pointer; display: flex; justify-content: space-between; gap: 12px; font-size: 12px; }
+.scan button:hover { border-color: var(--amber-deep); }
+
+/* ---------- tables (swarm, CAN) ---------- */
+.tablewrap { overflow-x: auto; border-top: 1px solid var(--line-soft); }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+th { text-align: left; font-size: 10px; font-weight: 500; letter-spacing: .14em; text-transform: uppercase; color: var(--fg-faint); padding: 10px 12px 8px; white-space: nowrap; }
+td { padding: 9px 12px; border-top: 1px solid var(--line-soft); white-space: nowrap; }
+td.n, th.n { text-align: right; }
+tr:hover td { background: rgba(255,255,255,.015); }
+td a { text-decoration: none; }
+
+/* ---------- system ---------- */
+.upl { display: grid; gap: 10px; }
+.upl .bar { height: 6px; }
+.logbox {
+  height: 420px; overflow: auto; background: var(--well); border: 1px solid var(--line-soft);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; line-height: 1.5;
+  padding: 10px 12px; white-space: pre-wrap; word-break: break-all; color: var(--fg-dim);
+}
+.logbox .e { color: var(--crit); } .logbox .w { color: var(--warn); } .logbox .s { color: var(--amber); }
+.toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+.toolbar input { flex: 1 1 200px; width: auto; }
+
+/* ---------- toasts ---------- */
+.toasts { position: fixed; right: max(16px, env(safe-area-inset-right, 0px)); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); z-index: 30; display: grid; gap: 8px; max-width: min(380px, calc(100vw - 32px)); }
+.toast { background: var(--well); border: 1px solid var(--line); border-left: 2px solid var(--mint); padding: 10px 14px; font-size: 13px; box-shadow: 0 10px 30px #000a; }
+.toast.err { border-left-color: var(--crit); } .toast.warn { border-left-color: var(--warn); }
+
+@media (max-width: 1100px) {
+  .s3, .s4, .s5 { grid-column: span 6; } .s7, .s8 { grid-column: span 12; }
+  .big { font-size: 54px; }
+}
+@media (max-width: 720px) {
+  .grid { gap: 0 18px; }
+  .s3, .s4, .s5, .s6, .s7, .s8 { grid-column: span 12; }
+  .big { font-size: 46px; }
+  .field { grid-template-columns: minmax(0, 1fr); }
+  .field .help, .scan { grid-column: 1; }
+  .asics { gap: 10px; }
+  .vfield { height: 130px; background-size: auto 32.5px; } .vbar { width: 40px; } .chiphr { font-size: 19px; }
+  .ring .c b { font-size: 26px; }
+  .mark small { display: none; }
+}
+@media (max-width: 420px) {
+  .asics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rings { gap: 6px; } .ring .c b { font-size: 21px; } .ring .c span { font-size: 9px; letter-spacing: .1em; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dot.pulse { animation: none; } .vbar i, .ring .val { transition: none; }
+}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <div class="mark"><b id="brand">NERD<span>QX</span></b><small id="brandSub">BM1370</small></div>
+    <nav class="tabs" id="tabs">
+      <a href="#dashboard" data-v="dashboard">Dashboard</a>
+      <a href="#settings" data-v="settings">Settings</a>
+      <a href="#swarm" data-v="swarm">Swarm</a>
+      <a href="#can" data-v="can" hidden>CAN</a>
+      <a href="#system" data-v="system">System</a>
+    </nav>
+    <div class="chips">
+      <span class="chip demo" id="demoChip" hidden>Demo data</span>
+      <span class="chip"><i class="dot pulse" id="poolDot"></i><span id="poolChip">connecting</span></span>
+      <span class="chip" id="upChip">up —</span>
+      <button class="btn" id="identifyBtn" type="button" title="Blink the miner's display">Identify</button>
+    </div>
+  </div>
+</header>
+
+<main class="wrap" id="view"></main>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<script>
+"use strict";
+
+/* =====================================================================
+   Utilities
+   ===================================================================== */
+const $ = (sel, el = document) => el.querySelector(sel);
+const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const num = (x, d = 0) => (x == null || !isFinite(x)) ? "—" : Number(x).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+
+function dur(s) {
+  if (s == null || s < 0) return "—";
+  s = Math.round(s);
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  if (d) return d + "d " + h + "h";
+  if (h) return h + "h " + m + "m";
+  if (m) return m + "m " + (s % 60) + "s";
+  return s + "s";
+}
+function years(sec) {
+  const y = sec / 31556952;
+  if (y >= 1000) return num(y) + " years";
+  if (y >= 1) return num(y, 1) + " years";
+  return dur(sec);
+}
+function si(v, unit = "", d = 2) {
+  if (v == null || !isFinite(v)) return "—";
+  const u = [["E", 1e18], ["P", 1e15], ["T", 1e12], ["G", 1e9], ["M", 1e6], ["k", 1e3]];
+  for (const [p, f] of u) if (Math.abs(v) >= f) return (v / f).toFixed(d) + " " + p + unit;
+  return v.toFixed(d === 2 ? 0 : d) + (unit ? " " + unit : "");
+}
+const ths = (gh) => gh / 1000;
+
+function toast(msg, kind = "") {
+  const t = document.createElement("div");
+  t.className = "toast " + kind; t.textContent = msg;
+  $("#toasts").append(t);
+  setTimeout(() => t.remove(), kind === "err" ? 7000 : 4000);
+}
+// two-step confirm for destructive buttons; the viewer cannot show confirm() dialogs
+function armed(btn, action, label = "Click again to confirm") {
+  btn.addEventListener("click", () => {
+    if (btn.classList.contains("armed")) { btn.classList.remove("armed"); btn.textContent = btn.dataset.l; action(); return; }
+    btn.dataset.l = btn.textContent; btn.textContent = label; btn.classList.add("armed");
+    setTimeout(() => { if (btn.classList.contains("armed")) { btn.classList.remove("armed"); btn.textContent = btn.dataset.l; } }, 4000);
+  });
+}
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+};
+
+/* =====================================================================
+   API — talks to the miner; falls back to demo fixtures when the page
+   is opened anywhere other than the device itself
+   ===================================================================== */
+const S = { demo: false, dash: null, sys: null, net: null, mem: null, settings: null };
+
+async function req(method, path, body, timeout = 4000) {
+  if (S.demo) return demoApi(method, path, body);
+  const c = new AbortController(); const t = setTimeout(() => c.abort(), timeout);
+  try {
+    const opt = { method, signal: c.signal, headers: {} };
+    if (body !== undefined) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
+    const r = await fetch(path, opt);
+    if (!r.ok) throw new Error(r.status + " " + (await r.text().catch(() => "")).slice(0, 120));
+    const ct = r.headers.get("content-type") || "";
+    return ct.includes("json") ? r.json() : r.text();
+  } finally { clearTimeout(t); }
+}
+const api = {
+  get: (p, t) => req("GET", p, undefined, t),
+  patch: (p, b) => req("PATCH", p, b),
+  post: (p, b) => req("POST", p, b),
+  del: (p) => req("DELETE", p)
+};
+function upload(path, file, onProgress) {
+  return new Promise((resolve, reject) => {
+    if (S.demo) { let p = 0; const iv = setInterval(() => { p += 10; onProgress(p); if (p >= 100) { clearInterval(iv); resolve("demo"); } }, 120); return; }
+    const x = new XMLHttpRequest();
+    x.open("POST", path);
+    x.setRequestHeader("Content-Type", "application/octet-stream");
+    x.upload.onprogress = (e) => e.lengthComputable && onProgress(Math.round(e.loaded / e.total * 100));
+    x.onload = () => (x.status >= 200 && x.status < 300) ? resolve(x.responseText) : reject(new Error(x.status + " " + x.responseText));
+    x.onerror = () => reject(new Error("connection lost"));
+    x.send(file);
+  });
+}
+async function waitForReboot(maxSec = 90) {
+  const t0 = Date.now();
+  await new Promise(r => setTimeout(r, 4000));
+  while ((Date.now() - t0) / 1000 < maxSec) {
+    try { await api.get("/api/v2/system", 2000); return true; } catch (e) { await new Promise(r => setTimeout(r, 2000)); }
+  }
+  return false;
+}
+
+/* =====================================================================
+   Derived figures
+   ===================================================================== */
+function derive() {
+  const d = S.dash, net = S.net || {};
+  if (!d) return null;
+  const perf = d.performance, pwr = d.power;
+  const pools = (d.stratum && d.stratum.pools) || [];
+  const pool = pools.find(p => p.active) || pools[0] || {};
+  const n = perf.asicCount || (d.asics || []).length || 1;
+  const expChip = perf.frequency * (perf.smallCoreCount || 0) / 1000;            // GH/s per chip at the base clock
+  // the auto-tuner can run chips on different clocks: expected = sum of each chip's own
+  const chipExp = (d.asics || []).map(a => (a.freq || perf.frequency) * (perf.smallCoreCount || 0) / 1000);
+  const expBoard = chipExp.length ? chipExp.reduce((s, v) => s + v, 0) : expChip * n;
+  // windows[]: real averages over the time covered so far (the hashRateXX fields ramp up from zero after boot)
+  const W = Array.isArray(perf.windows) && perf.windows.length === 4 ? perf.windows : null;
+  const win = W ? W.map(w => ({ v: w.hashRate || 0, cov: w.coveredSec || 0, span: w.span, full: !!w.full }))
+                : [perf.hashRate1m, perf.hashRate10m, perf.hashRate1h, perf.hashRate1d].map((v, i) => ({ v: v || 0, cov: 0, span: [60, 600, 3600, 86400][i], full: true }));
+  const hrWin = win[1].cov >= 60 || win[1].full ? win[1] : win[0];
+  const hr = hrWin.v || perf.hashRate || 0;
+  const limit = (d.system && d.system.overheatTemp) || 70;
+  const temps = (d.asics || []).map(a => a.temp);
+  const hot = temps.length ? Math.max(...temps) : (d.thermal && d.thermal.asicTemp) || 0;
+
+  // network: prefer what the pool's own job says, then the device's mempool fetch, then the browser's
+  const hdrs = (d.coinbase && d.coinbase.blockHeaders) || [];
+  const activeIdx = Math.max(0, pools.indexOf(pool));
+  const bh = hdrs.find(h => h.pool === activeIdx) || hdrs[0];
+  const D = pool.networkDifficulty || (bh && bh.networkDifficulty) || net.netDifficulty || 0;
+  const tip = (S.mem && S.mem.tip) || net.blockHeight || (bh ? bh.blockHeight - 1 : 0);
+  const netHash = net.netHash || (D ? D * 4294967296 / 600 : 0);
+  const H = hr * 1e9;
+  const expSec = D && H ? D * 4294967296 / H : 0;
+  return { perf, pwr, pool, pools, bh, n, expChip, chipExp, expBoard, hr, hrWin, win, limit, hot, D, tip, netHash, H, expSec,
+           eff: hr ? pwr.watts / ths(hr) : 0 };
+}
+
+/* =====================================================================
+   Drawing helpers
+   ===================================================================== */
+const RING_ARC = 0.78; // 280°
+function ringSVG(pct, cls = "") {
+  const r = 52, c = 2 * Math.PI * r, a = c * RING_ARC, v = a * clamp(pct, 0, 1);
+  let ticks = "";
+  for (let i = 0; i <= 20; i++) {
+    const ang = (130 + i * (280 / 20)) * Math.PI / 180;
+    const r1 = 60, r2 = i % 5 ? 62 : 65;
+    ticks += `<line class="tick" x1="${60 + r1 * Math.cos(ang)}" y1="${60 + r1 * Math.sin(ang)}" x2="${60 + r2 * Math.cos(ang)}" y2="${60 + r2 * Math.sin(ang)}" stroke-width="1"/>`;
+  }
+  return `<svg viewBox="0 0 120 120" aria-hidden="true">${ticks}
+    <circle class="trk" cx="60" cy="60" r="${r}" fill="none" stroke-width="2" stroke-dasharray="${a} ${c}" transform="rotate(130 60 60)"/>
+    <circle class="val ${cls}" cx="60" cy="60" r="${r}" fill="none" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="${v} ${c}" transform="rotate(130 60 60)"/>
+    <circle cx="60" cy="60" r="41" fill="none" stroke="var(--line-soft)" stroke-width="1"/></svg>`;
+}
+const DONUT_COLORS = ["var(--amber)", "var(--mint)", "var(--amber-deep)", "var(--mint-deep)"];
+function donutSVG(values) {
+  const r = 70, c = 2 * Math.PI * r, total = values.reduce((a, b) => a + b, 0) || 1, gap = values.length > 1 ? 3 : 0;
+  let off = 0, segs = "";
+  values.forEach((v, i) => {
+    const len = Math.max(0, c * v / total - gap);
+    segs += `<circle cx="90" cy="90" r="${r}" fill="none" stroke="${DONUT_COLORS[i % 4]}" stroke-width="18"
+      stroke-dasharray="${len} ${c}" stroke-dashoffset="${-off}" transform="rotate(-90 90 90)"/>`;
+    off += c * v / total;
+  });
+  return `<svg viewBox="0 0 180 180" aria-hidden="true"><circle cx="90" cy="90" r="${r}" fill="none" stroke="var(--line-soft)" stroke-width="18"/>${segs}
+    <circle cx="90" cy="90" r="54" fill="none" stroke="var(--line)" stroke-width="1" stroke-dasharray="2 4"/></svg>`;
+}
+const rows = (items) => items.filter(Boolean).map(([k, v, cls]) =>
+  `<div class="row"><span class="k">${esc(k)}</span><span class="v ${cls || ""}">${esc(v)}</span></div>`).join("");
+// 1.1.2: a scanned host counts as a miner only with an ASIC model and numeric hashrate and share counts
+// (other devices on the LAN can answer /api/system/info with JSON that happens to carry a hashRate)
+const isMinerInfo = (d) => !!d && typeof d.ASICModel === "string" && d.ASICModel.trim().length > 0
+  && Number.isFinite(d.hashRate) && d.hashRate >= 0 && Number.isFinite(d.sharesAccepted) && d.sharesAccepted >= 0;
+const hbar = (k, pct, v, mint, partial) =>
+  `<div class="hbar${partial ? " partial" : ""}"><span class="k">${esc(k)}</span><div class="track ${mint ? "mint" : ""}"><i style="width:${(clamp(pct, 0, 1) * 100).toFixed(1)}%"></i></div><span class="v">${esc(v)}</span></div>`;
+// temperature bar against a shutdown limit: amber, yellow within 8 °C, red within 3 °C; optional tick (0..1)
+const tbar = (k, t, lo, limit, v, mark) => {
+  const st = t >= limit - 3 ? "crit" : t >= limit - 8 ? "warn" : "";
+  const tick = mark != null ? `<b style="left:${(clamp(mark, 0, 1) * 100).toFixed(1)}%"></b>` : "";
+  return `<div class="hbar"><span class="k">${esc(k)}</span><div class="track ${st}"><i style="width:${(clamp((t - lo) / ((limit - lo) || 1), 0, 1) * 100).toFixed(1)}%"></i>${tick}</div><span class="v ${st}">${esc(v)}</span></div>`;
+};
+
+/* =====================================================================
+   Header chrome (shared by all pages)
+   ===================================================================== */
+function renderChrome() {
+  const sys = S.sys, d = S.dash;
+  if (sys) {
+    const model = (sys.deviceModel || "NerdQX").toUpperCase();
+    const cut = model.startsWith("NERD") ? 4 : Math.ceil(model.length / 2);
+    $("#brand").innerHTML = esc(model.slice(0, cut)) + "<span>" + esc(model.slice(cut)) + "</span>";
+    $("#brandSub").textContent = (sys.asicModel || "") + " · " + (sys.version || "");
+    $("#upChip").textContent = "up " + dur(sys.uptimeSeconds);
+  }
+  if (d) {
+    const x = derive();
+    const p = x.pool;
+    $("#poolChip").textContent = p.host ? p.host : "no pool";
+    $("#poolDot").className = "dot pulse " + (p.connected ? "" : "crit");
+    $("#upChip").textContent = "up " + dur(d.system.uptime);
+    $('[data-v="can"]').hidden = !(d.can && d.can.hasExtension && d.can.enabled);
+  }
+  $("#demoChip").hidden = !S.demo;
+}
+
+/* =====================================================================
+   Pages
+   ===================================================================== */
+const pages = {};
+let pageTimers = [];
+function every(ms, fn) { fn(); pageTimers.push(setInterval(fn, ms)); }
+
+/* ---------------- Dashboard ---------------- */
+pages.dashboard = {
+  mount(v) {
+    v.innerHTML = `
+      <div id="banners"></div>
+      <div class="grid">
+        <section class="sec s5">
+          <div class="hd"><h2>Hashrate</h2><span class="aside" id="hrAside"></span></div>
+          <div class="big" id="bigHr">—</div>
+          <div class="subline" id="hrSub"></div>
+          <div class="hbars" id="avgBars"></div>
+        </section>
+        <section class="sec s7">
+          <div class="hd"><h2>Board</h2><span class="aside" id="boardAside"></span></div>
+          <div class="rings" id="rings"></div>
+        </section>
+
+        <section class="sec s8">
+          <div class="hd"><h2>ASICs</h2><span class="aside" id="asicAside"></span></div>
+          <div class="asics" id="asicBars"></div>
+          <div class="legend"><span><i></i>expected at the chip's clock</span><span>vs others: 10-min hashrate against the other chips at equal clocks · flags at −3% and −5%</span><span>errors: hardware-error share from the chip's counter</span><span>ver. roll: version-rolling rate, scales with the chip's clock</span><span>vs even: shares against the split the clocks should give · flags at −3.5σ and −5σ</span></div>
+          <div class="tunerline" id="tunerLine" hidden></div>
+        </section>
+        <section class="sec s4">
+          <div class="hd"><h2>Share distribution</h2><span class="aside">since boot</span></div>
+          <div class="donut" id="donut"></div>
+          <div class="dlegend" id="dlegend"></div>
+        </section>
+
+        <section class="sec s4">
+          <div class="hd"><h2>Pool</h2><span class="aside" id="poolAside"></span></div>
+          <div class="list" id="poolRows"></div>
+        </section>
+        <section class="sec s4">
+          <div class="hd"><h2>Share path</h2><span class="aside">ms · last / avg</span></div>
+          <div class="list" id="pathRows"></div>
+        </section>
+        <section class="sec s4">
+          <div class="hd"><h2>Solo odds</h2></div>
+          <div class="list" id="oddsRows"></div>
+        </section>
+
+        <section class="sec s8">
+          <div class="hd net"><h2>Blocks</h2><span class="aside" id="blkAside"></span></div>
+          <div class="blocks" id="blocks"></div>
+        </section>
+        <section class="sec s4">
+          <div class="hd net"><h2>Mempool</h2><span class="aside" id="memAside"></span></div>
+          <div class="fees" id="fees"></div>
+          <div class="list" id="netRows"></div>
+        </section>
+
+        <section class="sec s12">
+          <div class="hd"><h2>Power &amp; cooling</h2></div>
+          <div class="grid" style="margin-top:0;gap:0 28px">
+            <div class="s6 hbars" id="pwrBars" style="margin-top:0"></div>
+            <div class="s6 hbars" id="fanBars" style="margin-top:0"></div>
+          </div>
+        </section>
+      </div>
+      <footer class="dev" id="devLine"></footer>`;
+  },
+  render() { renderDash(); }
+};
+
+let dashAt = 0;
+async function refreshDash() {
+  dashAt = Date.now();
+  try {
+    S.dash = await api.get("/api/v2/dashboard");
+    if (!S.sys || Date.now() - (S.sysAt || 0) > 30000) { S.sys = await api.get("/api/v2/system"); S.sysAt = Date.now(); }
+  } catch (e) { return; }
+  renderChrome();
+  if (current === "dashboard") renderDash();
+}
+async function refreshNet() {
+  try {
+    S.net = await api.get("/api/v2/network");
+    if (S.net.netHash > 0 && S.net.netHash < 1e12) S.net.netHash *= 1e18;             // was EH/s
+    if (S.net.netDifficulty > 0 && S.net.netDifficulty < 1e9) S.net.netDifficulty *= 1e12; // was T
+  } catch (e) { S.net = S.net || null; }
+  await enrichMempool();
+  if (current === "dashboard") renderDash();
+}
+// Optional browser-side enrichment from the configured mempool instance (mempool.space or your own node)
+async function enrichMempool() {
+  const base = S.demo ? null : ((S.net && S.net.mempoolUrl) || "").replace(/\/+$/, "");
+  if (S.demo) { S.mem = DEMO.mem; return; }
+  if (!base) return;
+  const get = async (p) => { const c = new AbortController(); const t = setTimeout(() => c.abort(), 6000);
+    try { const r = await fetch(base + p, { signal: c.signal }); if (!r.ok) throw 0; return await r.json(); } finally { clearTimeout(t); } };
+  const m = {};
+  await Promise.allSettled([
+    get("/api/v1/blocks").then(b => { m.blocks = b.slice(0, 8); m.tip = b[0] && b[0].height; }),
+    get("/api/mempool").then(x => { m.count = x.count; m.vsize = x.vsize; m.totalFee = x.total_fee; }),
+    get("/api/v1/difficulty-adjustment").then(x => { m.adj = x; }),
+    get("/api/v1/fees/recommended").then(x => { m.fees = x; })
+  ]);
+  if (Object.keys(m).length) { m.at = Date.now(); S.mem = m; }
+}
+
+function renderDash() {
+  const d = S.dash;
+  if (!d) { const b = $("#banners"); if (b) b.innerHTML = `<div class="banner warn">Waiting for the miner to answer…</div>`; return; }
+  const x = derive(), perf = x.perf, pwr = x.pwr, sp = d.sharePath || {};
+
+  /* banners */
+  const b = [];
+  const ch = x.bh && x.bh.chain;
+  const dual = d.stratum && d.stratum.activePoolMode === 1;
+  ((d.coinbase && d.coinbase.blockHeaders) || []).forEach(h => {
+    if (!h.chain || h.chain.status !== "mismatch" || (!dual && h !== x.bh)) return;
+    const host = (x.pools[h.pool] && x.pools[h.pool].host) || "The pool";
+    b.push(`<div class="banner">${esc(host)} is sending work that isn't for Bitcoin mainnet: ${esc(h.chain.reason)}. Your hashrate${dual ? " on that pool" : ""}, and any block you find${dual ? " there" : ""}, count on that chain instead.</div>`);
+  });
+  if (d.system.boardError) b.push(`<div class="banner">Board error ${esc(d.system.boardError)}. Open System for details.</div>`);
+  if (d.system.shutdown) b.push(`<div class="banner">Mining is stopped. The ASICs are powered down.</div>`);
+  else if (x.hot >= x.limit - 3) b.push(`<div class="banner warn">Hottest chip is ${num(x.hot, 1)} °C, within 3 °C of the ${x.limit} °C shutdown limit.</div>`);
+  if (x.bh && x.bh.mergedMining) b.push(`<div class="banner info">${esc(x.pool.host || "This pool")} is also merge-mining with your hashrate: <b>${esc(x.bh.mergedMining)}</b>. Your Bitcoin payout is unaffected; rewards on the other chains go wherever the pool directs them.</div>`);
+  if (!x.pool.connected) b.push(x.pool.host ? `<div class="banner warn">Not connected to ${esc(x.pool.host)}.</div>`
+    : `<div class="banner warn">No pool configured. <a href="#settings">Open Settings</a> to add one.</div>`);
+  $("#banners").innerHTML = b.join("");
+
+  /* hashrate */
+  $("#bigHr").innerHTML = num(ths(x.hr), 2) + "<small>TH/s</small>";
+  $("#hrAside").textContent = x.hrWin.full ? (x.hrWin.span === 60 ? "1 min average" : "10 min average")
+    : `average of ${dur(x.hrWin.cov)} so far`;
+  $("#hrSub").innerHTML = `<span>Now <b>${num(ths(perf.hashRate), 2)}</b></span><span>Expected <b>${num(ths(x.expBoard), 2)}</b></span>` +
+    `<span>Efficiency <b>${num(x.eff, 1)} J/TH</b></span>`;
+  const top = Math.max(x.expBoard, ...x.win.map(w => w.v)) * 1.05 || 1;
+  $("#avgBars").innerHTML = x.win.map((w, i) => hbar(["1 min", "10 min", "1 hour", "1 day"][i], w.v / top,
+      (w.full || !w.cov ? "" : (w.cov < 60 ? w.cov + "s" : w.cov < 3600 ? Math.floor(w.cov / 60) + "m" : Math.floor(w.cov / 3600) + "h") + " so far · ") + num(ths(w.v), 2) + " TH/s", false, !w.full && w.cov > 0)).join("");
+
+  /* rings */
+  const hrPct = x.expBoard ? x.hr / x.expBoard : 0;
+  const tPct = clamp((x.hot - 30) / (x.limit - 30), 0, 1);
+  const pMax = (pwr.max || 0) > 0 ? pwr.max : 240;
+  const tCls = x.hot >= x.limit - 3 ? "crit" : x.hot >= x.limit - 8 ? "warn" : "";
+  $("#boardAside").textContent = (d.tuner && d.tuner.enabled ? "auto-tuned · " + num(d.tuner.base, d.tuner.base % 1 ? 1 : 0) : perf.frequency) + " MHz · " + Math.round((pwr.coreVoltageActual || 0) * 1000) + " mV";
+  const tl = $("#tunerLine"), tu = d.tuner;
+  if (tl) {
+    tl.hidden = !(tu && tu.enabled);
+    if (tu && tu.enabled) {
+      const left = tu.phaseRemainingSec > 0 ? ", " + dur(tu.phaseRemainingSec) + " left" : "";
+      const last = tu.lastEvent ? ` · ${dur(tu.lastEvent.ago)} ago: ${esc(tu.lastEvent.text)}` : "";
+      tl.innerHTML = `<b>Auto-tuner</b> · ${tu.mode ? "efficiency" : "max hashrate"} · ${esc(tu.state)}${left}` +
+        (tu.blocker ? ` · holding: ${esc(tu.blocker)}` : "") + last + ` · <a href="#settings">settings</a>`;
+    }
+  }
+  $("#rings").innerHTML = `
+    <div><div class="ring">${ringSVG(hrPct)}<div class="c"><b>${num(hrPct * 100, 1)}<small>%</small></b><span>of expected</span></div></div>
+      <div class="ringcap"><em>${num(ths(x.hr), 2)}</em> of ${num(ths(x.expBoard), 2)} TH/s</div></div>
+    <div><div class="ring">${ringSVG(tPct, tCls)}<div class="c"><b>${num(x.hot, 1)}<small>°C</small></b><span>hottest chip</span></div></div>
+      <div class="ringcap"><em>${num(x.limit - x.hot, 1)} °C</em> below the ${x.limit} °C limit</div></div>
+    <div><div class="ring">${ringSVG(pwr.watts / pMax, "mint")}<div class="c"><b>${num(pwr.watts, 0)}<small>W</small></b><span>input power</span></div></div>
+      <div class="ringcap"><em>${num(pwr.voltage, 2)} V</em> · ${num(pwr.currentA, 2)} A</div></div>`;
+
+  /* ASIC bars: 10-minute average and health come from the firmware (older firmware: computed here) */
+  const asics = d.asics || [];
+  const shares = asics.map(a => a.shares || 0), totalSh = shares.reduce((a, c) => a + c, 0);
+  const even = totalSh / (asics.length || 1), zsd = Math.sqrt(totalSh * (1 / (asics.length || 1)) * (1 - 1 / (asics.length || 1)));
+  const shareOf = (a) => a.shareExpPct ? a.shareExpPct / 100 : 1 / (asics.length || 1);   // weighted by clock when chips differ
+  const shown = (a) => (a.hashRate10m != null && a.windowSamples >= 12) ? a.hashRate10m : (a.hashRate || 0);
+  const scale = Math.max(...(x.chipExp.length ? x.chipExp : [x.expChip]).map(e => e * 1.15), ...asics.map(shown)) || 1;
+  const avgReady = asics.length && asics[0].windowSamples != null;
+  $("#asicAside").textContent = asics.length + " × " + (S.sys ? S.sys.asicModel : "") + " · " +
+    (avgReady ? (asics[0].windowSamples >= 120 ? "10-min average" : "averaging " + Math.round(asics[0].windowSamples * 5 / 60) + "/10 min") : "live");
+  $("#asicBars").style.setProperty("--n", asics.length || 4);
+  $("#asicBars").innerHTML = asics.map((a, i) => {
+    const z = a.sharesZ != null ? a.sharesZ : (even >= 50 && zsd ? (a.shares - even) / zsd : 0);
+    let level = a.health;
+    if (level == null) level = z <= -5 ? 2 : z <= -3.5 ? 1 : 0;             // firmware without health fields
+    let flag = ["ok", "warn", "crit"][level] || "ok", txt = ["ok", "drift", "check"][level] || "ok";
+    let why = a.healthReason === "hashrate" ? `10-min hashrate ${num(a.vsPeersPct, 1)}% against the other chips`
+            : a.healthReason === "shares" ? `share count ${num(z, 1)}σ below an even split` : "within normal variation";
+    if (level === 0 && a.errPct > 2) { flag = "warn"; txt = "errors"; why = `${num(a.errPct, 2)}% of its work fails the chip's own check`; }
+    if (a.temp >= x.limit - 3) { flag = "crit"; txt = "hot"; why = `within 3 °C of the ${x.limit} °C limit`; }
+    const expSh = totalSh * shareOf(a);
+    const dev = expSh ? (a.shares - expSh) / expSh * 100 : 0;
+    const zc = z <= -5 ? "v crit" : z <= -3.5 ? "v warn" : "";
+    const pc = a.vsPeersPct == null || (a.windowSamples || 0) < 60 ? "" : a.vsPeersPct <= -5 ? "v crit" : a.vsPeersPct <= -3 ? "v warn" : "";
+    const h = clamp(shown(a) / scale, 0, 1) * 100, e = clamp((x.chipExp[i] || x.expChip) / scale, 0, 1) * 100;
+    // trims are relative to the tuner's base (it moves in 12.5 MHz steps, so the base can be x.5)
+    const baseF = (d.tuner && d.tuner.enabled && d.tuner.base) || perf.frequency;
+    const trim = a.freq != null ? a.freq - baseF : 0;
+    const ec = a.errPct == null ? "" : a.errPct > 2 ? "v crit" : a.errPct > 1 ? "v warn" : "";
+    return `<div class="chipcol">
+      <div class="chiphr">${num(ths(shown(a)), 2)}<small>TH/s</small></div>
+      <div class="vfield"><div class="vbar"><i class="${flag === "ok" ? "" : flag}" style="height:${h.toFixed(1)}%"></i></div>
+        <div class="exp" style="bottom:${e.toFixed(1)}%"></div></div>
+      <div class="name"><span>ASIC ${i}</span><span class="flag ${flag}" title="${esc(why)}">${txt}</span></div>
+      <dl class="kv"><dt>Temp</dt><dd>${num(a.temp, 1)} °C</dd>
+        ${a.freq != null ? `<dt>Clock</dt><dd>${num(a.freq, a.freq % 1 ? 2 : 0)} MHz${Math.abs(trim) > 0.1 ? ` <span class="v dim">${trim > 0 ? "+" : "−"}${num(Math.abs(trim), Math.abs(trim) % 1 ? 2 : 0)}</span>` : ""}</dd>` : ""}
+        <dt>Now</dt><dd>${num(ths(a.hashRate || 0), 2)} TH/s</dd>
+        ${a.vrFreq ? `<dt>Ver. roll</dt><dd title="version rolling: the chip steps the version field ${num(a.vrFreq, 0)} times a second; it wraps every ${num(65536 / a.vrFreq, 2)} s">${num(a.vrFreq / 1000, 1)} kHz</dd>` : ""}
+        <dt>vs others</dt><dd class="${pc}">${a.vsPeersPct != null && (a.windowSamples || 0) >= 12 ? (a.vsPeersPct >= 0 ? "+" : "") + num(a.vsPeersPct, 2) + "%" : "—"}</dd>
+        ${a.errPct != null ? `<dt>Errors</dt><dd class="${ec}">${num(a.errPct, 2)}%</dd>` : ""}
+        <dt>Shares</dt><dd>${num(a.shares)}</dd>
+        <dt>vs even</dt><dd class="${zc}" title="${totalSh ? "z = " + num(z, 2) : ""}">${totalSh ? (dev >= 0 ? "+" : "") + num(dev, 1) + "% · " + (z >= 0 ? "+" : "") + num(z, 1) + "σ" : "—"}</dd>
+        <dt>Best</dt><dd>${si(a.bestDiff || 0, "", 2)}</dd></dl></div>`;
+  }).join("") || `<div class="empty">No ASIC data from this firmware.</div>`;
+
+  /* donut */
+  $("#donut").innerHTML = donutSVG(shares) + `<div class="c"><b>${num(totalSh)}</b><span>shares</span></div>`;
+  $("#dlegend").innerHTML = shares.map((s, i) =>
+    `<div><i style="background:${DONUT_COLORS[i % 4]}"></i><span>ASIC ${i}</span><b>${totalSh ? num(s / totalSh * 100, 1) : "0.0"}%</b></div>`).join("");
+
+  /* pool */
+  const p = x.pool;
+  // Bitcoin Core (solo, getblocktemplate): the node is the pool; shares below the network
+  // difficulty never leave the miner, so accepted/rejected and stratum response say nothing here
+  const btc = (sat) => num((sat || 0) / 1e8, (sat || 0) >= 1e8 ? 3 : 5) + " BTC";
+  const gbtRows = (q) => {
+    const g = q.gbt || {};
+    const err = !q.connected && g.lastError;
+    return [
+      ["Status", q.connected ? (g.emptyJob ? "mining the empty job · reading template" : "mining template") : err ? "down · " + g.lastError : "connecting to node", q.connected ? "ok" : "crit"],
+      ["Node", (q.host || "—") + (q.port ? ":" + q.port : "") + " · " + (g.longPoll ? "long-poll" : "polling every 2 s")],
+      ["Payout", g.payout || "—"],
+      ["Height", g.height ? num(g.height) : "—"],
+      ["Template", g.emptyJob ? "reading… (mining the empty job meanwhile)" : g.height ? num(g.txCount) + " tx · " + num(g.templateKb) + " kB · fees " + btc(g.fees) : "—", g.emptyJob ? "dim" : ""],
+      ["Block reward", g.coinbaseValue ? btc(g.coinbaseValue) : "—", g.coinbaseValue ? "amber" : ""],
+      ["Template age · read in", !g.emptyJob && g.templateAgeS >= 0 ? dur(g.templateAgeS) + " · " + num(g.fetchMs) + " ms" : "—", g.templateAgeS > 3600 ? "warn" : ""],
+      ["Node answered", g.nodeAgeS >= 0 ? dur(g.nodeAgeS) + " ago" : "—", g.nodeAgeS > 30 ? "warn" : ""],
+      ["Pool difficulty", si(q.poolDifficulty || 0) + " (network)"],
+      ["Ping to node (ICMP)", q.pingRtt ? num(q.pingRtt, 1) + " ms" : "—"],
+      ["Blocks submitted · accepted", num(g.blocksSubmitted || 0) + " · " + num(g.blocksAccepted || 0), g.blocksAccepted ? "amber" : ""],
+      g.lastBlock ? ["Last block", g.lastBlock.slice(0, 16) + "… " + (g.lastResult || ""), g.lastResult === "accepted" ? "ok" : "crit"] : null,
+      q.connected && g.lastError ? ["Last error", g.lastError, "dim"] : null,
+      ["Best share · this session", q.bestDiff ? si(q.bestDiff) + (q.networkDifficulty ? " · " + (q.bestDiff / q.networkDifficulty * 100).toExponential(2) + " % of network" : "") : "none yet", q.bestDiff ? "amber" : "dim"]];
+  };
+  // stratum response: mining.submit -> pool result (network + pool work), like AxeOS "response time"
+  const srt = (o) => o && o.count ? num(o.last, 1) + " / " + num(o.avg, 1) + " ms" : "waiting for a share";
+  const srtCls = (o) => o && o.count ? (o.avg > 1000 ? "warn" : "") : "dim";
+  const acc = perf.sharesAccepted, rej = perf.sharesRejected;
+  if (dual) {
+    // dual pool: both pools mine at once, each gets its share of the hashrate
+    const hdrs = (d.coinbase && d.coinbase.blockHeaders) || [];
+    $("#poolAside").textContent = "dual pool · " + x.pools.map(q => (q.split != null ? q.split : "—") + "%").join(" / ");
+    $("#poolRows").innerHTML = x.pools.slice(0, 2).map((q, i) => {
+      const h = hdrs.find(k => k.pool === i), c = h && h.chain;
+      if (q.gbt) return `<div class="poolhd">${i ? "Secondary" : "Primary"} · <span>Bitcoin Core · ${q.split != null ? q.split + "%" : "—"}</span></div>` + rows(gbtRows(q));
+      return `<div class="poolhd">${i ? "Secondary" : "Primary"} · <span>${esc(q.host || "—")}${q.port ? ":" + q.port : ""}</span></div>` + rows([
+        ["Status", q.connected ? "connected" : "down", q.connected ? "ok" : "crit"],
+        ["Split", q.split != null ? q.split + "% · " + num(ths(q.hashRate || 0), 2) + " TH/s" : "—"],
+        ["Pool difficulty", si(q.poolDifficulty || 0)],
+        ["Ping · loss", (q.pingRtt ? num(q.pingRtt, 1) + " ms" : "—") + " · " + (q.pingLoss != null ? num(q.pingLoss * (q.pingLoss <= 1 ? 100 : 1), 1) + " %" : "—"), (q.pingLoss || 0) > 0.01 ? "warn" : ""],
+        ["Stratum response · last / avg", srt(q.stratumRttMs), srtCls(q.stratumRttMs)],
+        ["Accepted / rejected", num(q.accepted || 0) + " / " + num(q.rejected || 0), q.rejected ? "warn" : ""],
+        // best nonce on this pool's jobs since boot (resets when this pool's settings change or on Reset)
+        ["Best share · this session", q.bestDiff ? si(q.bestDiff) + (q.networkDifficulty ? " · " + (q.bestDiff / q.networkDifficulty * 100).toExponential(2) + " % of network" : "") : "none yet", q.bestDiff ? "amber" : "dim"],
+        c ? ["Chain", c.status === "bitcoin" ? "Bitcoin · " + num(c.jobHeight) : c.status === "mismatch" ? "not Bitcoin · " + c.reason : c.status === "plausible" ? "Bitcoin-scale difficulty" : "—",
+             c.status === "bitcoin" ? "ok" : c.status === "mismatch" ? "crit" : "dim"] : null,
+        h && h.mergedMining ? ["Merged mining", h.mergedMining, "amber"] : null,
+        q.verifyBlocked ? ["Coinbase check", q.verifyBlocked, "crit"] : null]);
+    }).join("");
+  } else if (p.gbt) {
+  $("#poolAside").textContent = "Bitcoin Core · solo" + (x.pools.length > 1 && d.stratum.usingFallback ? " · fallback" : "");
+  $("#poolRows").innerHTML = rows(gbtRows(p));
+  } else {
+  $("#poolAside").textContent = (p.activeProtocol ? "Stratum V2" : "Stratum V1") + (p.encrypted ? " · encrypted" : "");
+  $("#poolRows").innerHTML = rows([
+    ["Status", p.connected ? (x.pools.length > 1 && d.stratum.usingFallback ? "fallback" : "connected") : "down", p.connected ? "ok" : "crit"],
+    ["Host", (p.host || "—") + (p.port ? ":" + p.port : "")],
+    ["Worker", (p.user || "—").split(".").pop()],
+    ["Pool difficulty", si(p.poolDifficulty || 0)],
+    ["Ping to pool (ICMP)", p.pingRtt ? num(p.pingRtt, 1) + " ms" : "—"],
+    ["Packet loss", p.pingLoss != null ? num(p.pingLoss * (p.pingLoss <= 1 ? 100 : 1), 1) + " %" : "—", (p.pingLoss || 0) > 0.01 ? "warn" : ""],
+    ["Stratum response · last / avg", srt(p.stratumRttMs), srtCls(p.stratumRttMs)],
+    ["Accepted / rejected", num(acc) + " / " + num(rej), rej ? "warn" : ""],
+    x.bh && x.bh.outputs != null ? ["Coinbase outputs", x.bh.payouts + " payout" + (x.bh.payouts === 1 ? "" : "s") + " · " + x.bh.outputs + " total"] : null,
+    ch ? ["Chain", ch.status === "bitcoin" ? "Bitcoin · height " + num(ch.jobHeight) + " matches tip" : ch.status === "plausible" ? "Bitcoin-scale difficulty · tip not fetched yet"
+      : ch.status === "mismatch" ? "not Bitcoin · " + ch.reason : "—", ch.status === "bitcoin" ? "ok" : ch.status === "mismatch" ? "crit" : "dim"] : null,
+    x.bh && x.bh.mergedMining != null ? ["Merged mining", x.bh.mergedMining || "none detected", x.bh.mergedMining ? "amber" : "ok"] : null,
+    p.verifyBlocked ? ["Coinbase check", p.verifyBlocked, "crit"] : null
+  ]);
+  }
+
+  /* share path */
+  const ms = (o) => o && o.count ? num(o.last, 1) + " / " + num(o.avg, 1) : "—";
+  $("#pathRows").innerHTML = rows([
+    ["New job → ASICs", ms(sp.jobLatencyMs), "amber"],
+    ["Nonce → submit", ms(sp.nonceToSubmitMs), "amber"],
+    ["Submit → accept", ms(sp.submitToAcceptMs)],
+    ["Last accepted share", sp.lastAcceptAgeSec >= 0 ? dur(sp.lastAcceptAgeSec) + " ago" : "—"],
+    ["Best this session", si(perf.bestSessionDiff || 0), "amber"],
+    ["Best all time", si(perf.bestDiff || 0), "amber"],
+    ["Blocks found · session / all time", num(perf.foundBlocks || 0) + " / " + num(perf.totalFoundBlocks || 0) + (perf.totalFoundBlocks ? " · " + foundSummary(d) : ""), perf.foundBlocks ? "amber" : ""]
+  ]);
+
+  /* solo odds */
+  const pDay = x.expSec ? 86400 / x.expSec : 0;
+  $("#oddsRows").innerHTML = rows([
+    ["Share of network", x.H && x.netHash ? (x.H / x.netHash * 100).toExponential(2) + " %" : "—"],
+    ["Expected time to a block", x.expSec ? years(x.expSec) : "—", "mint"],
+    ["Odds per day", pDay ? "1 in " + num(1 / pDay) : "—"],
+    ["Odds per year", pDay ? "1 in " + num(1 / (pDay * 365.25)) : "—"],
+    ["Best share vs network", x.D ? (perf.bestDiff / x.D * 100).toExponential(2) + " %" : "—"],
+    ["Network difficulty", si(x.D, "", 2)]
+  ]);
+
+  /* blocks */
+  const m = S.mem || {};
+  const blks = (m.blocks || []).slice(0, 7);
+  const next = bhNext(d);
+  let bhtml = next ? `<div class="blk next"><div class="h">${num(next.height)}</div><div class="p">mining now</div>
+      <div class="m"><span>${next.user != null ? num(next.user / 1e8, 3) + " BTC to you" : next.total ? num(next.total / 1e8, 3) + " BTC coinbase" : "template from pool"}</span>${next.user != null && next.total ? `<span>of ${num(next.total / 1e8, 3)} BTC coinbase</span>` : ""}<span>${next.ok == null ? "" : next.ok ? "payout verified" : "payout check failed"}</span>${next.merged ? `<span style="color:var(--amber)">+ ${esc(next.merged)}</span>` : ""}${next.wrongChain ? `<span style="color:var(--crit)">not a Bitcoin block</span>` : ""}</div></div>` : "";
+  bhtml += blks.map(k => {
+    const age = Date.now() / 1000 - k.timestamp, full = clamp((k.weight || k.size * 4) / 4e6, 0, 1);
+    const pool = k.extras && k.extras.pool ? k.extras.pool.name : "";
+    const fr = k.extras && k.extras.feeRange ? Math.round(k.extras.feeRange[0]) + "–" + Math.round(k.extras.feeRange[k.extras.feeRange.length - 1]) + " sat/vB" : "";
+    return `<div class="blk"><div class="h">${num(k.height)}</div><div class="p">${esc(pool)}</div>
+      <div class="m"><span>${dur(age)} ago</span><span>${num(k.tx_count)} tx${fr ? " · " + esc(fr) : ""}</span></div>
+      <div class="fill"><i style="width:${(full * 100).toFixed(0)}%"></i></div></div>`;
+  }).join("");
+  const why = `<div class="empty" style="align-self:center">Recent blocks load from ${esc(hostOf((S.net && S.net.mempoolUrl) || "mempool.space"))} when this browser can reach it.</div>`;
+  $("#blocks").innerHTML = bhtml + (blks.length ? "" : why);
+  $("#blkAside").textContent = m.at ? "from " + hostOf((S.net && S.net.mempoolUrl) || "mempool") : "";
+
+  /* mempool + network */
+  const f = m.fees || {}, nf = S.net || {};
+  const fastest = f.fastestFee ?? nf.fastestFee, half = f.halfHourFee ?? nf.halfHourFee, hour = f.hourFee ?? nf.hourFee;
+  $("#fees").innerHTML = [["Fastest", fastest], ["30 min", half], ["1 hour", hour]]
+    .map(([k, v]) => `<div class="fee"><b>${v != null && v !== 0 ? num(v) : "—"}</b><span>${k} · sat/vB</span></div>`).join("");
+  const tipAge = nf.tipAgeSec != null ? nf.tipAgeSec : nf.updatedAgeSec;
+  const ma = $("#memAside");
+  ma.textContent = tipAge >= 0 ? (tipAge > 300 ? "miner's tip " + dur(tipAge) + " old · mempool.space not answering" : "updated " + dur(tipAge) + " ago") : "";
+  ma.classList.toggle("warn", tipAge > 300);
+  const adj = m.adj || {};
+  const tip = x.tip;
+  const epoch = tip ? tip % 2016 : 0, toRet = tip ? 2016 - epoch : 0;
+  const halvAt = tip ? Math.ceil((tip + 1) / 210000) * 210000 : 0;
+  $("#netRows").innerHTML = rows([
+    ["Tip height", tip ? num(tip) : "—", "mint"],
+    blks[0] ? ["Last block", dur(Date.now() / 1000 - blks[0].timestamp) + " ago"] : null,
+    m.count != null ? ["Unconfirmed", num(m.count) + " tx · " + num(m.vsize / 1e6, 1) + " vMB"] : null,
+    ["Network hashrate", si(x.netHash, "H/s", 0)],
+    ["Next retarget", toRet ? num(adj.remainingBlocks ?? toRet) + " blocks" + (adj.difficultyChange != null ? " · " + (adj.difficultyChange >= 0 ? "+" : "") + num(adj.difficultyChange, 2) + "%" : "") : "—"],
+    ["Halving", halvAt ? num(halvAt - tip) + " blocks · ~" + dur((halvAt - tip) * 600) : "—"],
+    nf.price ? ["BTC price", "$" + num(nf.price)] : null
+  ]);
+
+  /* power + cooling */
+  $("#pwrBars").innerHTML = [
+    hbar("Pin", pwr.watts / pMax, num(pwr.watts, 1) + " W"),
+    hbar("Vin", (pwr.voltage - (pwr.voltageMin || 11)) / (((pwr.voltageMax || 13) - (pwr.voltageMin || 11)) || 1), num(pwr.voltage, 2) + " V"),
+    hbar("Iin", pwr.currentA / ((pwr.currentAMax || 20) || 1), num(pwr.currentA, 2) + " A"),
+    hbar("Vcore", pwr.coreVoltageActual / 1.4, num(pwr.coreVoltageActual * 1000, 0) + " mV" + (pwr.coreVoltageSet ? " · set " + num(pwr.coreVoltageSet, 0) : ""))
+  ].join("");
+  const th = d.thermal || {};
+  const vrOff = (d.system && d.system.vrOverheatTemp) || 0;
+  $("#fanBars").innerHTML = [
+    ...(th.fans || []).map((f, i) => hbar("Fan " + (i + 1), f.speed / 100, num(f.rpm) + " rpm", true)),
+    // VR runs to its shutdown temperature (Fan 2 "Shutdown at"); the tick is where the tuner stops (5 °C below)
+    vrOff > 40
+      ? tbar("VR", th.vrTemp, 30, vrOff, num(th.vrTemp, 1) + " °C · " + num(Math.max(0, vrOff - th.vrTemp), 1) + " below shutdown",
+             d.tuner && d.tuner.enabled ? (vrOff - 5 - 30) / (vrOff - 30) : null)
+      : hbar("VR", (th.vrTemp - 30) / 70, num(th.vrTemp, 1) + " °C", true),
+    // the regulator's own die sensor: informational (the regulator itself faults far higher)
+    th.vrTempInt ? hbar("VR int", (th.vrTempInt - 30) / 70, num(th.vrTempInt, 1) + " °C", true) : ""
+  ].join("");
+
+  /* device line */
+  const sys = S.sys || {}, nw = sys.network || {};
+  $("#devLine").innerHTML = [["Host", nw.hostname], ["IP", nw.ipAddr], ["Wi-Fi", nw.ssid ? nw.ssid + " " + nw.wifiRSSI + " dBm" : ""],
+    ["Free RAM", sys.memory ? num(sys.memory.freeHeap / 1024) + " kB" : ""], ["Last reset", resetText(sys.lastResetReason)], ["Firmware", sys.version]]
+    .filter(([, v]) => v).map(([k, v]) => `<span><b>${esc(k)}</b> ${esc(v)}</span>`).join("");
+}
+function bhNext(d) {
+  const bh = derive().bh;
+  if (!bh) return null;
+  return { height: bh.blockHeight, user: bh.coinbaseValueUserSatoshis, total: bh.coinbaseValueTotalSatoshis, ok: bh.verificationOk, merged: bh.mergedMining,
+           wrongChain: bh.chain && bh.chain.status === "mismatch" };
+}
+// a share counts as a block when it beats the job's own nBits target; test networks run near difficulty 1
+const MAINNET_MIN_DIFF = 1e12;
+const netKind = (nd) => nd >= MAINNET_MIN_DIFF ? "mainnet-scale" : "test network";
+function foundSummary(d) {
+  const log = d.foundBlockLog || [];
+  if (!log.length) return "no record";
+  const main = log.filter(e => e.netDiff >= MAINNET_MIN_DIFF).length;
+  return main ? main + " mainnet-scale" : "test network";
+}
+const RESET = { POWERON: "Power on", SOFTWARE: "Software restart", PANIC: "Crash (panic)", INT_WATCHDOG: "Interrupt watchdog",
+  TASK_WATCHDOG: "Task watchdog", OTHER_WATCHDOG: "Watchdog", DEEPSLEEP: "Deep sleep", BROWNOUT: "Brownout (power dip)",
+  SDIO: "SDIO", EXTERNAL: "External reset", UNKNOWN: "Unknown", NOT_SPECIFIED: "Not specified" };
+const resetText = (r) => { const k = String(r || "").replace(/^SYSTEM\.RESET_/, ""); return RESET[k] || r || ""; };
+const hostOf = (u) => { try { return new URL(u).host; } catch (e) { return u; } };
+
+/* ---------------- Settings ---------------- */
+pages.settings = {
+  async mount(v) {
+    v.innerHTML = `<div class="sec" style="border:0"><div class="empty">Loading settings…</div></div>`;
+    try { S.settings = await api.get("/api/v2/settings"); } catch (e) { v.innerHTML = `<div class="banner">Could not load settings: ${esc(e.message)}</div>`; return; }
+    this.orig = JSON.parse(JSON.stringify(S.settings));
+    this.cur = JSON.parse(JSON.stringify(S.settings));
+    this.secret = { wifiPass: "", pools: ["", ""] };
+    this.poolTab = 0;
+    this.draw(v);
+    if (S.settings.tuner) every(5000, () => this.loadTuner());
+    if (S.settings.apActive) v.insertAdjacentHTML("afterbegin",
+      `<div class="banner warn">Setup mode: the miner is running its own access point. Enter your Wi-Fi network and pool, save, then restart.</div>`);
+  },
+  draw(v) {
+    const s = this.cur, tunOn = !!(this.orig.tuner && this.orig.tuner.enabled), dis = tunOn ? "disabled" : "";
+    v.innerHTML = `
+      <div class="grid">
+        <section class="sec s6">
+          <div class="hd"><h2>Mining</h2><span class="aside">${esc(s.deviceModel)} · ${esc(s.asicModel)}</span></div>
+          <div class="form">
+            <div class="field"><label for="f_freq">Frequency</label>
+              <div class="ctl"><input class="short" id="f_freq" type="number" min="100" max="${s.absMaxFrequency || 1500}" step="1" value="${s.frequency}" ${dis}><span class="unit">MHz</span>
+                <button class="btn" type="button" data-preset="default" ${dis}>Default ${s.defaultFrequency}/${s.defaultCoreVoltage}</button>
+                <button class="btn" type="button" data-preset="eco" ${dis}>Eco ${s.ecoFrequency}/${s.ecoCoreVoltage}</button></div>
+              <div class="help ${tunOn ? "note warn" : ""}">${tunOn ? "The auto-tuner is setting clocks and voltage. These are the values it hands back to when you turn it off."
+                : s.absMaxFrequency ? `Board limit ${s.absMaxFrequency} MHz.` : ""}</div></div>
+            <div class="field"><label for="f_volt">Core voltage</label>
+              <div class="ctl"><input class="short" id="f_volt" type="number" min="${s.absMinCoreVoltage || 900}" max="${s.absMaxCoreVoltage || 1400}" step="5" value="${s.coreVoltage}" ${dis}><span class="unit">mV · ${s.absMinCoreVoltage}–${s.absMaxCoreVoltage}</span></div>
+              <div class="help" id="voltHelp"></div></div>
+            <div class="field"><label for="f_vrf">Version rolling</label>
+              <div class="ctl"><input class="short" id="f_vrf" type="number" min="1000" max="65536" step="1" value="${s.vrFrequency}"><span class="unit">Hz · board default ${s.defaultVrFrequency}</span></div>
+              ${s.vrFrequencyAuto != null ? `<div class="ctl" style="margin-top:6px">${sw("f_vra", s.vrFrequencyAuto, `Scale with each chip's clock (value above is at ${s.vrReferenceFrequency} MHz)`)}</div>` : ""}
+              <div class="help" id="vrHelp"></div></div>
+            <div class="field"><label for="f_ji">Job interval</label>
+              <div class="ctl"><input class="short" id="f_ji" type="number" min="100" max="5000" step="50" value="${s.jobInterval}"><span class="unit">ms</span></div></div>
+            <div class="field"><label for="f_sd">Suggested difficulty</label>
+              <div class="ctl"><input class="short" id="f_sd" type="number" min="0" step="1" value="${s.stratumDifficulty}"><span class="unit">sent as mining.suggest_difficulty</span></div></div>
+          </div>
+        </section>
+
+        <section class="sec s6">
+          <div class="hd"><h2>Fans</h2></div>
+          <div class="form" id="fanForm"></div>
+          <div class="form" style="margin-top:14px">
+            <div class="field"><label>Polarity</label><div class="ctl">${sw("f_pol", s.invertFanPolarity, "Invert PWM polarity")}</div></div>
+          </div>
+        </section>
+        ${s.tuner ? this.tunerHtml() : ""}
+
+        <section class="sec s12">
+          <div class="hd"><h2>Pools</h2><span class="aside">shares go to the active pool only</span></div>
+          <div class="form" style="margin-bottom:16px">
+            <div class="field"><label>Mode</label><div class="ctl"><div class="seg" id="poolMode">
+              <button type="button" data-m="0">Failover</button><button type="button" data-m="1">Dual pool</button></div></div></div>
+            <div class="field" id="balRow"><label for="f_bal">Split</label><div class="ctl">
+              <input id="f_bal" type="range" min="1" max="99" value="${s.poolBalance || 50}" style="max-width:320px"><span class="unit" id="balTxt"></span></div></div>
+            <div class="field"><label>Keepalive</label><div class="ctl">${sw("f_keep", s.stratumKeep, "TCP keepalive on the stratum socket")}</div></div>
+          </div>
+          <div class="subtabs" id="poolTabs"><button type="button" data-t="0">Primary</button><button type="button" data-t="1">Fallback</button></div>
+          <div class="form" id="poolForm"></div>
+        </section>
+
+        <section class="sec s6">
+          <div class="hd net"><h2>Wi-Fi</h2></div>
+          <div class="form">
+            <div class="field"><label for="f_host">Hostname</label><div class="ctl"><input id="f_host" type="text" maxlength="32" value="${esc(s.hostname)}"></div></div>
+            <div class="field"><label for="f_ssid">Network</label><div class="ctl"><input id="f_ssid" type="text" maxlength="32" value="${esc(s.ssid)}"><button class="btn" type="button" id="scanBtn">Scan</button></div>
+              <div class="scan" id="scanList" hidden></div></div>
+            <div class="field"><label for="f_wpass">Password</label><div class="ctl"><input id="f_wpass" type="password" autocomplete="new-password" placeholder="unchanged"></div></div>
+          </div>
+        </section>
+
+        <section class="sec s6">
+          <div class="hd net"><h2>Display &amp; data</h2></div>
+          <div class="form">
+            <div class="field"><label>Screen</label><div class="ctl" style="gap:18px">${sw("f_flip", s.flipScreen, "Flip")}${sw("f_inv", s.invertScreen, "Invert colors")}${sw("f_aoff", s.autoScreenOff, "Turn off automatically")}</div></div>
+            <div class="field"><label>Mempool</label><div class="ctl">${sw("f_mcust", s.mempoolCustom, "Use my own mempool instance")}</div></div>
+            <div class="field" id="mUrlRow"><label for="f_murl">Mempool URL</label><div class="ctl"><input id="f_murl" type="url" placeholder="http://192.168.1.10:4080" value="${esc(s.mempoolUrl)}"></div>
+              <div class="help">The miner fetches price, tip and fees from here. The dashboard also reads recent blocks from it, so it must answer this browser too.</div></div>
+            ${s.can && s.can.hasExtension ? `<div class="field"><label>CAN</label><div class="ctl">${sw("f_can", s.can.enabled, "Act as CAN master")}</div></div>` : ""}
+          </div>
+        </section>
+      </div>
+      <div class="savebar" id="savebar" ${this.restartPending ? "" : "hidden"}><span class="msg" id="saveMsg">${this.restartPending ? "Saved. Wi-Fi, hostname, pool mode, CAN and Stratum V1/V2 changes apply after a restart." : "Unsaved changes"}</span>
+        <button class="btn" type="button" id="discardBtn" hidden>Discard</button>
+        <button class="btn primary" type="button" id="saveBtn" hidden>Save</button>
+        <button class="btn primary" type="button" id="restartBtn" ${this.restartPending ? "" : "hidden"}>Restart now</button></div>`;
+    this.drawFans(); this.drawPool();
+    this.bind(v);
+  },
+  drawFans() {
+    const s = this.cur;
+    $("#fanForm").innerHTML = (s.fans || []).map((f, i) => `
+      <div class="field"><label>${esc(f.label || "Fan " + (i + 1))}</label><div class="ctl"><div class="seg" data-fan="${i}">
+        ${i > 0 ? `<button type="button" data-fm="3">Follow fan 1</button>` : ""}
+        <button type="button" data-fm="0">Manual</button>${f.pid && f.pid.targetTemp !== -1 ? `<button type="button" data-fm="2">Auto (PID)</button>` : ""}</div></div></div>
+      <div class="field" data-fanrow="${i}" data-show="0"><label for="fs${i}">Speed</label><div class="ctl">
+        <input id="fs${i}" type="range" min="0" max="100" value="${f.manualSpeed}" style="max-width:280px"><span class="unit" id="fsv${i}">${f.manualSpeed}%</span></div></div>
+      <div class="field" data-fanrow="${i}" data-show="2"><label for="ft${i}">Target temp</label><div class="ctl">
+        <input class="short" id="ft${i}" type="number" min="30" max="90" value="${f.pid ? f.pid.targetTemp : ""}"><span class="unit">°C</span>
+        <span class="unit">P</span><input class="short" id="fp${i}" type="number" step="0.01" value="${f.pid ? f.pid.p : ""}" style="width:76px">
+        <span class="unit">I</span><input class="short" id="fi${i}" type="number" step="0.01" value="${f.pid ? f.pid.i : ""}" style="width:76px">
+        <span class="unit">D</span><input class="short" id="fd${i}" type="number" step="0.01" value="${f.pid ? f.pid.d : ""}" style="width:76px"></div></div>
+      <div class="field"><label for="fo${i}">Shutdown at</label><div class="ctl"><input class="short" id="fo${i}" type="number" min="40" max="110" value="${f.overheatTemp}"><span class="unit">°C ${i === 0 ? "chip" : "VR"} temperature</span></div></div>`).join("");
+    this.syncFans();
+  },
+  syncFans() {
+    (this.cur.fans || []).forEach((f, i) => {
+      $$(`[data-fan="${i}"] button`).forEach(b => b.classList.toggle("on", +b.dataset.fm === f.mode));
+      $$(`[data-fanrow="${i}"]`).forEach(r => r.hidden = +r.dataset.show !== f.mode);
+    });
+  },
+  drawPool() {
+    const i = this.poolTab, p = this.cur.pools[i], v2 = p.protocol === 1, core = p.protocol === 2;
+    $$("#poolTabs button").forEach(b => b.classList.toggle("on", +b.dataset.t === i));
+    $("#poolForm").innerHTML = `
+      <div class="field"><label>Protocol</label><div class="ctl"><div class="seg" id="pProto"><button type="button" data-p="0">Stratum V1</button><button type="button" data-p="1">Stratum V2</button><button type="button" data-p="2">Bitcoin Core (solo)</button></div></div>
+        ${core ? `<div class="help">Solo mining straight from your own Bitcoin Core node (29 or newer) with getblocktemplate: no pool in between, the whole block reward goes to the payout address. The node must listen on your LAN: in bitcoin.conf set <code>rpcbind</code> to its LAN address, <code>rpcallowip=${esc((S.sys && S.sys.network && S.sys.network.ipAddr) || "this miner's IP")}</code>, an <code>rpcauth</code> user (cookie login won't work), and <code>rpcwhitelist=user:getblocktemplate,submitblock,waitfornewblock,getbestblockhash,getmininginfo</code>.</div>` : ""}</div>
+      <div class="field"><label for="p_url">${core ? "Node address" : "Host"}</label><div class="ctl"><input id="p_url" type="text" value="${esc(p.url)}" placeholder="${core ? "192.168.1.10" : "parasite.wtf"}"></div><div class="help">${core ? "IP or host name of the computer running Bitcoin Core." : "Host name only, without stratum+tcp:// or a port."}</div></div>
+      <div class="field"><label for="p_port">${core ? "RPC port" : "Port"}</label><div class="ctl"><input class="short" id="p_port" type="number" min="1" max="65535" value="${p.port || ""}" placeholder="${core ? "8332" : ""}"></div></div>
+      <div class="field"><label for="p_user">${core ? "Payout address" : "Worker"}</label><div class="ctl"><input id="p_user" type="text" value="${esc(p.user)}" placeholder="bc1q…"></div>${core ? `<div class="help">The block reward is paid here (bc1q…, bc1p…, 1… or 3…). A .worker suffix is ignored.</div>` : ""}</div>
+      <div class="field"><label for="p_pass">${core ? "RPC login" : "Password"}</label><div class="ctl"><input id="p_pass" type="password" autocomplete="new-password" placeholder="${core ? "rpcuser:rpcpassword · unchanged" : "unchanged"}" value="${esc(this.secret.pools[i])}"></div>${core ? `<div class="help">The rpcauth user and password as <code>user:password</code>. It travels as plain HTTP on your LAN, so give this user only the whitelisted calls.</div>` : ""}</div>
+      ${core ? "" : v2 ? `
+      <div class="field"><label>Channel</label><div class="ctl"><div class="seg" id="pChan"><button type="button" data-c="0">Extended</button><button type="button" data-c="1">Standard (experimental)</button></div></div></div>
+      <div class="field"><label for="p_pk">Authority key</label><div class="ctl"><input id="p_pk" type="text" value="${esc(p.sv2AuthorityPubkey)}"></div><div class="help">Optional Base58 key used to verify the server certificate.</div></div>
+      <div class="field"><label>Verification</label><div class="ctl">${sw("p_auth", p.sv2RequireAuth, "Refuse to connect without a verified certificate")}</div></div>` : `
+      <div class="field"><label>Options</label><div class="ctl" style="gap:18px">${sw("p_tls", p.tls, "TLS")}${sw("p_enonce", p.enonceSubscribe, "Extranonce subscribe")}</div></div>`}
+      ${core ? "" : `<div class="field"><label>Coinbase check</label><div class="ctl"><div class="seg" id="pVer"><button type="button" data-cv="0">Off</button><button type="button" data-cv="1">Payout address</button><button type="button" data-cv="2">Address + fee limit</button></div>
+        <span id="pFeeWrap" ${p.coinbaseVerifyMode === 2 ? "" : "hidden"}><input class="short" id="p_fee" type="number" min="0" max="100" step="0.1" value="${p.coinbaseMaxFee}" style="width:80px"> <span class="unit">% max fee</span></span></div>
+        <div class="help">Checks every job's coinbase for your payout address before mining it.</div></div>
+      <div class="field" ${p.coinbaseVerifyMode ? "" : "hidden"}><label>On failure</label><div class="ctl">${sw("p_force", p.coinbaseVerifyForce, "Disconnect and block the pool")}</div></div>`}`;
+    $$("#pProto button").forEach(b => b.classList.toggle("on", +b.dataset.p === (p.protocol || 0)));
+    $$("#pChan button").forEach(b => b.classList.toggle("on", +b.dataset.c === (p.sv2ChannelType || 0)));
+    $$("#pVer button").forEach(b => b.classList.toggle("on", +b.dataset.cv === (p.coinbaseVerifyMode || 0)));
+  },
+  bind(v) {
+    const s = this.cur, self = this;
+    const on = (sel, ev, fn) => { const el = $(sel, v); if (el) el.addEventListener(ev, fn); };
+    const dirty = () => self.checkDirty();
+    const intIn = (sel, set) => on(sel, "input", e => { set(e.target.value === "" ? null : +e.target.value); dirty(); });
+    // no browser autofill on settings fields (Brave and password managers otherwise pop menus over the number boxes)
+    $$("input:not([type=password]):not([type=checkbox]):not([type=radio])", v).forEach(i => i.setAttribute("autocomplete", "off"));
+    intIn("#f_freq", x => s.frequency = x); intIn("#f_volt", x => { s.coreVoltage = x; self.voltHelp(); });
+    intIn("#f_vrf", x => { s.vrFrequency = x; self.vrHelp(); });
+ intIn("#f_ji", x => { s.jobInterval = x; self.vrHelp(); }); intIn("#f_sd", x => s.stratumDifficulty = x);
+    $$("[data-preset]", v).forEach(b => b.addEventListener("click", () => {
+      const eco = b.dataset.preset === "eco";
+      s.frequency = eco ? s.ecoFrequency : s.defaultFrequency; s.coreVoltage = eco ? s.ecoCoreVoltage : s.defaultCoreVoltage;
+      $("#f_freq").value = s.frequency; $("#f_volt").value = s.coreVoltage; self.voltHelp(); dirty();
+    }));
+    const swb = (id, set) => on("#" + id, "change", e => { set(e.target.checked); dirty(); });
+    swb("f_pol", x => s.invertFanPolarity = x ? 1 : 0); swb("f_keep", x => s.stratumKeep = x ? 1 : 0);
+    swb("f_flip", x => s.flipScreen = x ? 1 : 0); swb("f_inv", x => s.invertScreen = x ? 1 : 0); swb("f_aoff", x => s.autoScreenOff = x ? 1 : 0);
+    swb("f_mcust", x => { s.mempoolCustom = x; $("#mUrlRow").hidden = !x; }); $("#mUrlRow").hidden = !s.mempoolCustom;
+    swb("f_can", x => s.can.enabled = x);
+    on("#f_host", "input", e => { s.hostname = e.target.value; dirty(); });
+    on("#f_ssid", "input", e => { s.ssid = e.target.value; dirty(); });
+    on("#f_wpass", "input", e => { self.secret.wifiPass = e.target.value; dirty(); });
+    on("#f_murl", "input", e => { s.mempoolUrl = e.target.value; dirty(); });
+    // fans (delegated — rows are redrawn)
+    on("#fanForm", "click", e => { const b = e.target.closest("[data-fm]"); if (!b) return; s.fans[+b.parentElement.dataset.fan].mode = +b.dataset.fm; self.syncFans(); dirty(); });
+    on("#fanForm", "input", e => {
+      const m = e.target.id.match(/^f([stpido])(\d)$/); if (!m) return;
+      const f = s.fans[+m[2]], val = e.target.value === "" ? null : +e.target.value;
+      ({ s: () => { f.manualSpeed = val; $("#fsv" + m[2]).textContent = val + "%"; }, t: () => f.pid.targetTemp = val,
+         p: () => f.pid.p = val, i: () => f.pid.i = val, d: () => f.pid.d = val, o: () => f.overheatTemp = val })[m[1]]();
+      dirty();
+    });
+    // pools
+    const syncMode = () => { $$("#poolMode button").forEach(b => b.classList.toggle("on", +b.dataset.m === s.poolMode));
+      $("#balRow").hidden = s.poolMode !== 1; $("#balTxt").textContent = s.poolBalance + "% primary / " + (100 - s.poolBalance) + "% fallback"; };
+    on("#poolMode", "click", e => { const b = e.target.closest("[data-m]"); if (!b) return; s.poolMode = +b.dataset.m; syncMode(); dirty(); });
+    on("#f_bal", "input", e => { s.poolBalance = +e.target.value; syncMode(); dirty(); });
+    syncMode();
+    on("#poolTabs", "click", e => { const b = e.target.closest("[data-t]"); if (!b) return; self.poolTab = +b.dataset.t; self.drawPool(); });
+    on("#poolForm", "click", e => {
+      const p = s.pools[self.poolTab], b = e.target.closest("button"); if (!b) return;
+      if (b.dataset.p != null) { p.protocol = +b.dataset.p; self.drawPool(); }
+      if (b.dataset.c != null) { p.sv2ChannelType = +b.dataset.c; self.drawPool(); }
+      if (b.dataset.cv != null) { p.coinbaseVerifyMode = +b.dataset.cv; self.drawPool(); }
+      dirty();
+    });
+    const poolField = { p_url: ["url", 0], p_port: ["port", 1], p_user: ["user", 0], p_pk: ["sv2AuthorityPubkey", 0], p_fee: ["coinbaseMaxFee", 1] };
+    on("#poolForm", "input", e => {
+      const p = s.pools[self.poolTab], t = e.target;
+      if (t.id === "p_pass") { self.secret.pools[self.poolTab] = t.value; }
+      else if (poolField[t.id]) { const [k, isNum] = poolField[t.id]; p[k] = isNum ? (t.value === "" ? null : +t.value) : t.value; }
+      dirty();
+    });
+    on("#poolForm", "change", e => {
+      const p = s.pools[self.poolTab], t = e.target;
+      const map = { p_tls: "tls", p_enonce: "enonceSubscribe", p_auth: "sv2RequireAuth", p_force: "coinbaseVerifyForce" };
+      if (map[t.id]) { p[map[t.id]] = t.checked; dirty(); }
+    });
+    // wifi scan
+    on("#scanBtn", "click", async () => {
+      const list = $("#scanList"); list.hidden = false; list.innerHTML = `<div class="empty">Scanning…</div>`;
+      try {
+        const r = await api.get("/api/v2/wifi/scan", 15000);
+        const nets = (r.networks || []).sort((a, b) => b.rssi - a.rssi);
+        list.innerHTML = nets.map(n => `<button type="button" data-ssid="${esc(n.ssid)}"><span>${esc(n.ssid || "(hidden)")}</span><span class="unit">${n.rssi} dBm${n.authmode ? "" : " · open"}</span></button>`).join("") || `<div class="empty">No networks found.</div>`;
+      } catch (e) { list.innerHTML = `<div class="empty">Scan failed: ${esc(e.message)}</div>`; }
+    });
+    on("#scanList", "click", e => { const b = e.target.closest("[data-ssid]"); if (!b) return; s.ssid = b.dataset.ssid; $("#f_ssid").value = s.ssid; $("#scanList").hidden = true; dirty(); });
+    // version rolling (needs swb, defined above)
+    if (s.vrFrequencyAuto != null) swb("f_vra", x => { s.vrFrequencyAuto = x; self.vrHelp(); });
+    self.vrHelp();
+    // auto-tuner
+    if (s.tuner) {
+      const t = s.tuner;
+      swb("t_en", x => t.enabled = x);
+      on("#tMode", "click", e => { const b = e.target.closest("[data-tm]"); if (!b) return; t.mode = +b.dataset.tm; self.syncTuner(); dirty(); });
+      for (const [id, k] of [["t_fmin", "freqMin"], ["t_fmax", "freqMax"], ["t_vmin", "voltMin"], ["t_vmax", "voltMax"],
+                             ["t_fan", "fanCap"], ["t_temp", "tempLimit"], ["t_pwr", "powerCap"]])
+        intIn("#" + id, x => { t[k] = x; self.syncTuner(); });
+      armed($("#tForget"), async () => { try { await api.post("/api/v2/tuner/reset"); toast("Learned point cleared."); self.loadTuner(); } catch (e) { toast(e.message, "err"); } });
+      self.syncTuner();
+      self.renderTuner();
+    }
+    // save bar
+    on("#discardBtn", "click", () => { self.cur = JSON.parse(JSON.stringify(self.orig)); self.secret = { wifiPass: "", pools: ["", ""] }; self.draw(v); });
+    on("#saveBtn", "click", () => self.save());
+    on("#restartBtn", "click", () => restartDevice());
+    self.voltHelp();
+  },
+  voltHelp() {
+    const s = this.cur, el = $("#voltHelp"); if (!el) return;
+    el.className = "help" + (s.coreVoltage > s.defaultCoreVoltage ? " note warn" : "");
+    el.textContent = s.coreVoltage > s.defaultCoreVoltage ? `Above the board default of ${s.defaultCoreVoltage} mV. Watch chip and VR temperatures.` : `Board default ${s.defaultCoreVoltage} mV.`;
+  },
+  patch() {
+    // only fields that changed; pools are sent per index, passwords only when typed
+    const a = this.orig, b = this.cur, out = {};
+    const keys = ["frequency", "coreVoltage", "vrFrequency", "vrFrequencyAuto", "jobInterval", "stratumDifficulty", "invertFanPolarity", "stratumKeep",
+                  "flipScreen", "invertScreen", "autoScreenOff", "mempoolCustom", "mempoolUrl", "hostname", "ssid", "poolMode", "poolBalance"];
+    const boolKeys = { invertFanPolarity: 1, stratumKeep: 1, flipScreen: 1, invertScreen: 1, autoScreenOff: 1, mempoolCustom: 1 };
+    for (const k of keys) if (JSON.stringify(a[k]) !== JSON.stringify(b[k])) out[k] = boolKeys[k] ? !!b[k] : b[k];
+    if (this.secret.wifiPass) out.wifiPass = this.secret.wifiPass;
+    if (b.can && a.can && a.can.enabled !== b.can.enabled) out.canMaster = b.can.enabled ? 1 : 0;
+    if (JSON.stringify(a.fans) !== JSON.stringify(b.fans)) out.fans = b.fans.map(f => ({ mode: f.mode, manualSpeed: f.manualSpeed, overheatTemp: f.overheatTemp, pid: f.pid }));
+    const pools = [0, 1].map(i => {
+      const o = {}, pa = a.pools[i], pb = b.pools[i];
+      for (const k of Object.keys(pb)) if (JSON.stringify(pa[k]) !== JSON.stringify(pb[k])) o[k] = pb[k];
+      if (this.secret.pools[i]) o.password = this.secret.pools[i];
+      return o;
+    });
+    if (Object.keys(pools[0]).length || Object.keys(pools[1]).length) out.pools = pools;
+    if (a.tuner && b.tuner) {
+      const t = {};
+      for (const k of Object.keys(b.tuner)) if (JSON.stringify(a.tuner[k]) !== JSON.stringify(b.tuner[k])) t[k] = b.tuner[k];
+      if (Object.keys(t).length) out.tuner = t;
+    }
+    return out;
+  },
+  // version rolling: what each chip runs and how long the 16-bit version field takes to wrap
+  vrHelp() {
+    const el = $("#vrHelp"), s = this.cur; if (!el) return;
+    const job = (s.jobInterval || 500) / 1000, cap = 65536 / (2 * job), ref = s.vrReferenceFrequency || s.defaultFrequency || 0;
+    const chips = ((S.dash && S.dash.asics) || []).map(a => a.freq).filter(Boolean);
+    const at = (mhz) => Math.max(1000, Math.min(cap, s.vrFrequencyAuto && ref ? s.vrFrequency * mhz / ref : s.vrFrequency));
+    const list = chips.length ? chips : [ref];
+    const fs = list.map(at), lo = Math.min(...fs), hi = Math.max(...fs);
+    const wrap = 65536 / lo;
+    const now = Math.abs(hi - lo) < 1 ? num(lo, 0) + " Hz" : num(lo, 0) + "–" + num(hi, 0) + " Hz";
+    const tight = 65536 / s.vrFrequency < 2 * job;
+    el.className = "help" + (tight ? " note warn" : "");
+    el.textContent = tight ? `At ${num(s.vrFrequency, 0)} Hz the version field wraps in ${num(65536 / s.vrFrequency, 2)} s, under twice the ${num(job * 1000, 0)} ms job interval: chips would repeat work. The firmware caps it at ${num(cap, 0)} Hz.`
+      : `${chips.length ? "Now" : "At " + ref + " MHz"}: ${now} · the version field wraps every ${num(wrap, 2)} s (must stay above twice the ${num(job * 1000, 0)} ms job interval).`;
+  },
+  tunerHtml() {
+    const t = this.cur.tuner, L = this.cur.boardLimits || {};
+    const fanT = (this.cur.fans && this.cur.fans[0] && this.cur.fans[0].pid) ? this.cur.fans[0].pid.targetTemp : null;
+    const chipOff = this.cur.fans && this.cur.fans[0] ? this.cur.fans[0].overheatTemp : null;
+    return `
+        <section class="sec s12" id="tunerSec">
+          <div class="hd"><h2>Auto-tuner</h2><span class="aside" id="tunAside">per-chip clocks · shared core voltage</span></div>
+          <div class="grid" style="margin-top:0;gap:0 28px">
+            <div class="s6 form">
+              <div class="field"><label>Tuner</label><div class="ctl">${sw("t_en", t.enabled, "Tune clocks and voltage automatically")}</div>
+                <div class="help">One change at a time: 60 s to settle, 2 min to measure, then the next step. The overheat shutdown above stays in charge.</div></div>
+              <div class="field"><label>Goal</label><div class="ctl"><div class="seg" id="tMode"><button type="button" data-tm="0">Max hashrate</button><button type="button" data-tm="1">Efficiency</button></div></div>
+                <div class="help" id="tModeHelp"></div></div>
+              <div class="field"><label for="t_fmin">Frequency</label><div class="ctl">
+                <input class="short" id="t_fmin" type="number" min="100" max="${L.absMaxFrequency || 1250}" step="1" value="${t.freqMin}"><span class="unit">to</span>
+                <input class="short" id="t_fmax" type="number" min="100" max="${L.absMaxFrequency || 1250}" step="1" value="${t.freqMax}"><span class="unit">MHz base clock</span></div>
+                <div class="help">Chips may run up to 25 MHz above or 50 MHz below the base.</div></div>
+              <div class="field"><label for="t_vmin">Core voltage</label><div class="ctl">
+                <input class="short" id="t_vmin" type="number" min="${L.absMinCoreVoltage || 900}" max="${L.absMaxCoreVoltage || 1400}" step="5" value="${t.voltMin}"><span class="unit">to</span>
+                <input class="short" id="t_vmax" type="number" min="${L.absMinCoreVoltage || 900}" max="${L.absMaxCoreVoltage || 1400}" step="5" value="${t.voltMax}"><span class="unit">mV</span></div></div>
+              <div class="field"><label for="t_fan">Fan cap</label><div class="ctl"><input class="short" id="t_fan" type="number" min="25" max="100" step="1" value="${t.fanCap}"><span class="unit">% · climbs only while the fans stay below this</span></div></div>
+              <div class="field"><label for="t_temp">Chip limit</label><div class="ctl"><input class="short" id="t_temp" type="number" min="50" max="80" step="1" value="${t.tempLimit}"><span class="unit">°C hottest chip${fanT ? ` · fans aim for ${fanT} °C` : ""}${chipOff ? ` · shutdown ${chipOff} °C` : ""}</span></div>
+                <div class="help" id="tTempHelp"></div></div>
+              <div class="field"><label for="t_pwr">Power cap</label><div class="ctl"><input class="short" id="t_pwr" type="number" min="30" max="${L.maxPowerW || 500}" step="1" value="${t.powerCap}"><span class="unit">W input</span></div></div>
+              <div class="field"><label>Learned point</label><div class="ctl"><button class="btn" type="button" id="tForget">Forget</button><span class="unit">the tuner restarts its search from the current clocks</span></div></div>
+            </div>
+            <div class="s6">
+              <div class="potential" id="tPotential"></div>
+              <div class="tstat" id="tStatus"><span class="note">Loading tuner status…</span></div>
+            </div>
+          </div>
+        </section>`;
+  },
+  syncTuner() {
+    const t = this.cur.tuner; if (!t) return;
+    $$("#tMode button").forEach(b => b.classList.toggle("on", +b.dataset.tm === t.mode));
+    const mh = $("#tModeHelp");
+    if (mh) mh.textContent = t.mode ? "Runs the base clock at the top of the range (lower if a limit says so) and walks the voltage down to the lowest that keeps every chip stable. One weak chip may give up to 12.5 MHz instead of holding the whole rail higher."
+                                    : "Climbs the base clock until the fan cap, chip limit, power cap or regulator current stops it, adding voltage only when chips need it. A weak chip is trimmed down instead of raising the rail for all four; chips with margin may run ahead of the base at the top of the range.";
+    const th = $("#tTempHelp"), fanT = this.cur.fans && this.cur.fans[0] && this.cur.fans[0].pid ? this.cur.fans[0].pid.targetTemp : null;
+    const off = this.cur.fans && this.cur.fans[0] ? this.cur.fans[0].overheatTemp : null;
+    if (th) {
+      const warn = fanT && t.tempLimit <= fanT + 2 ? `Set this a few degrees above the fan target (${fanT} °C): the fans hold the chips there, so a limit at the same temperature stops every climb.`
+                 : off && t.tempLimit > off - 3 ? `Keep this at least 3 °C under the ${off} °C shutdown.` : "";
+      th.className = "help" + (warn ? " note warn" : ""); th.textContent = warn || "Backs off above this; steps down at once 3 °C past it.";
+    }
+    this.renderPotential();
+  },
+  tunerProblem() {
+    const t = this.cur.tuner, L = this.cur.boardLimits || {};
+    if (!t) return null;
+    if (!(t.freqMin > 0) || !(t.freqMax > 0) || t.freqMin > t.freqMax) return "Tuner frequency: the lower bound must be at or below the upper bound.";
+    if (L.absMaxFrequency && t.freqMax > L.absMaxFrequency) return `Tuner frequency can't exceed ${L.absMaxFrequency} MHz on this board.`;
+    if (!(t.voltMin > 0) || t.voltMin > t.voltMax) return "Tuner voltage: the lower bound must be at or below the upper bound.";
+    if (L.absMinCoreVoltage && t.voltMin < L.absMinCoreVoltage) return `Tuner voltage can't go below ${L.absMinCoreVoltage} mV on this board.`;
+    if (L.absMaxCoreVoltage && t.voltMax > L.absMaxCoreVoltage) return `Tuner voltage can't exceed ${L.absMaxCoreVoltage} mV on this board.`;
+    if (!(t.fanCap >= 25 && t.fanCap <= 100)) return "Fan cap must be between 25 and 100%.";
+    const off = this.cur.fans && this.cur.fans[0] ? this.cur.fans[0].overheatTemp : 0;
+    if (!(t.tempLimit >= 50) || (off && t.tempLimit > off - 3)) return `Chip limit must be at least 3 °C under the ${off || 75} °C shutdown.`;
+    if (!(t.powerCap >= 30) || (L.maxPowerW && t.powerCap > L.maxPowerW)) return `Power cap must be between 30 and ${L.maxPowerW || 500} W.`;
+    return null;
+  },
+  // Board ceiling: firmware limits, plus what the regulator and supply can feed at a given voltage,
+  // from the power model the board measures now (core W = k * MHz * V^2).
+  renderPotential() {
+    const el = $("#tPotential"); if (!el) return;
+    const t = this.cur.tuner, L = this.cur.boardLimits || {};
+    const n = L.asicCount || 4, cores = L.smallCoreCount || 2040, trip = L.vrTripA || 0, budget = L.maxPowerW || 240;
+    const measured = L.powerK > 0.03 && L.powerK < 0.3;
+    const k = measured ? L.powerK : 0.092, inRatio = 1.15;
+    const at = (mv) => {
+      const V = mv / 1000;
+      const fI = trip ? 0.85 * trip / (k * V) : Infinity;          // the tuner backs off at 85% of the trip
+      const fP = budget / inRatio / (k * V * V);
+      const fF = L.absMaxFrequency || Infinity;
+      const f = Math.min(fI, fP, fF);
+      const why = f === fF ? "firmware maximum" : f === fI ? "regulator current" : "power budget";
+      return { f, th: f * cores * n / 1e6, w: k * f * V * V * inRatio, a: k * f * V, why };
+    };
+    const row = (label, mv) => { const r = at(mv);
+      return `<div class="row"><span>${label}</span><span><b>≈${num(r.f, 0)} MHz</b> · ${num(r.th, 2)} TH/s · ${num(r.w, 0)} W · ${num(r.a, 0)} A <span class="v dim">(${r.why})</span></span></div>`; };
+    el.innerHTML = `<h3>Board maximum</h3>
+      <div class="row"><span>Firmware limits</span><span><b>${L.absMaxFrequency || "—"} MHz</b> · <b>${L.absMinCoreVoltage || "—"}–${L.absMaxCoreVoltage || "—"} mV</b></span></div>
+      <div class="row"><span>Electrical</span><span>regulator trips at <b>${trip ? num(trip, 0) + " A" : "—"}</b> · power budget <b>${num(budget, 0)} W</b></span></div>
+      ${t ? row(`At ${t.voltMax} mV (your max)`, t.voltMax) : ""}
+      ${L.absMaxCoreVoltage ? row(`At ${L.absMaxCoreVoltage} mV (board max)`, L.absMaxCoreVoltage) : ""}
+      <p>${measured ? "Estimated from the power your board draws now." : "Estimated from a typical BM1370 power model until the board is hashing."}
+      More voltage lowers the clock the regulator can feed, so the most hashrate comes from the lowest voltage that keeps the chips stable at a high clock. Whether yours hold there is what the tuner measures.</p>`;
+  },
+  async loadTuner() {
+    try { this.tun = S.demo ? DEMO.tuner : await api.get("/api/v2/tuner"); } catch (e) { return; }
+    if (this.tun && this.tun.board) { this.cur.boardLimits = Object.assign({}, this.cur.boardLimits, this.tun.board); this.renderPotential(); }
+    this.renderTuner();
+  },
+  renderTuner() {
+    const el = $("#tStatus"), s = this.tun; if (!el) return;
+    if (!s) return;
+    const on = s.enabled && s.state !== "off";
+    const left = s.phaseRemainingSec > 0 ? ` · ${dur(s.phaseRemainingSec)} left` : "";
+    const stat = ["stable", "near limit", "unstable"], sc = ["", "v warn", "v crit"];
+    const chips = (s.chips || []).map((c, i) => `<tr><td>ASIC ${i}</td><td class="n">${num(c.freq, c.freq % 1 ? 2 : 0)}</td>
+        <td class="n">${Math.abs(c.trim) > 0.1 ? (c.trim > 0 ? "+" : "−") + num(Math.abs(c.trim), Math.abs(c.trim) % 1 ? 2 : 0) : "0"}</td>
+        <td class="n">${c.ratio ? (c.ratio >= 1 ? "+" : "") + num((c.ratio - 1) * 100, 1) + "%" : "—"}</td>
+        <td class="n">${c.ratio ? num(c.errPct, 2) + "%" : "—"}</td><td class="${c.ratio ? sc[c.status] || "" : ""}">${c.ratio ? stat[c.status] || "" : "—"}</td></tr>`).join("");
+    const g = s.lastGood;
+    el.innerHTML = `
+      <div><span class="pill ${on ? "on" : ""}">${on ? esc(s.state) : "off"}</span> <span class="note">${on ? (s.mode ? "efficiency" : "max hashrate") + left : s.autoDisabled ? "turned itself off after repeated emergencies: check the chips, then re-enable" : "your manual frequency and voltage are in use"}</span></div>
+      <div class="list" style="margin-top:8px">${rows([
+        ["Running", `${num(s.base, s.base % 1 ? 2 : 0)} MHz base · ${s.voltage} mV` + (s.voltageMeasured ? ` (measured ${s.voltageMeasured} mV)` : ""), s.railLimited ? "warn" : ""],
+        ["Holding back", on && s.blocker ? s.blocker : "—"],
+        ["Last proven", g ? `${num(g.base, g.base % 1 ? 2 : 0)} MHz · ${g.voltage} mV` : "none yet"],
+        ["Last window", s.window && s.window.power ? `fan ${num(s.window.fan, 0)}% · ${num(s.window.power, 0)} W · hottest ${num(s.window.temp, 1)} °C` : "—"]])}</div>
+      ${chips ? `<div class="tablewrap" style="margin-top:10px"><table><thead><tr><th>Chip</th><th class="n">MHz</th><th class="n">Trim</th><th class="n">vs expected</th><th class="n">Errors</th><th>Status</th></tr></thead><tbody>${chips}</tbody></table></div>` : ""}
+      <ul class="ev">${(s.events || []).slice(0, 12).map(e => `<li><span>${dur(e.ago)} ago</span><span>${esc(e.text)}</span></li>`).join("") || `<li><span></span><span>No decisions yet.</span></li>`}</ul>`;
+  },
+  checkDirty() {
+    const n = Object.keys(this.patch()).length;
+    $("#savebar").hidden = !n && $("#restartBtn").hidden;
+    $("#saveBtn").hidden = !n; $("#discardBtn").hidden = !n;
+    if (n) $("#saveMsg").textContent = "Unsaved changes";
+  },
+  validate(p) {
+    const s = this.cur;
+    if (p.frequency != null && s.absMaxFrequency && p.frequency > s.absMaxFrequency) return `Frequency can't exceed ${s.absMaxFrequency} MHz on this board.`;
+    if (p.coreVoltage != null && (p.coreVoltage < s.absMinCoreVoltage || p.coreVoltage > s.absMaxCoreVoltage)) return `Core voltage must be between ${s.absMinCoreVoltage} and ${s.absMaxCoreVoltage} mV.`;
+    if (p.frequency != null && (!p.frequency || p.frequency < 50)) return "Enter a frequency in MHz.";
+    for (const pl of p.pools || []) if (pl.port != null && (pl.port < 1 || pl.port > 65535)) return "Pool port must be between 1 and 65535.";
+    if (p.tuner) return this.tunerProblem();
+    return null;
+  },
+  async save() {
+    const p = this.patch(), err = this.validate(p);
+    if (err) { toast(err, "err"); return; }
+    const btn = $("#saveBtn"); btn.disabled = true;
+    try {
+      await api.patch("/api/v2/settings", p);
+      const tunerToggled = p.tuner && "enabled" in p.tuner;
+      // pool address/port/worker/password/TLS changes reconnect on their own; only these need a reboot
+      const poolRestart = (p.pools || []).some(q => ["protocol", "sv2AuthorityPubkey", "sv2ChannelType", "sv2RequireAuth"].some(k => k in q));
+      const needsRestart = poolRestart || ["hostname", "ssid", "wifiPass", "poolMode", "canMaster"].some(k => k in p);
+      const poolNote = p.pools || "stratumDifficulty" in p ? " The pool reconnects with the new settings." : "";
+      this.orig = JSON.parse(JSON.stringify(this.cur)); this.secret = { wifiPass: "", pools: ["", ""] };
+      $("#f_wpass").value = ""; const pp = $("#p_pass"); if (pp) pp.value = "";
+      this.restartPending = this.restartPending || needsRestart; // a later save must not hide an earlier restart request
+      toast(S.demo ? "Demo: nothing was sent to a miner." : needsRestart ? "Settings saved. Restart to apply." : "Settings saved and applied." + poolNote);
+      if (tunerToggled) { this.draw($("#view")); this.loadTuner(); }
+      $("#restartBtn").hidden = !this.restartPending;
+      if (this.restartPending) $("#saveMsg").textContent = "Saved. Wi-Fi, hostname, pool mode, CAN and Stratum V1/V2 changes apply after a restart.";
+      this.checkDirty();
+    } catch (e) { toast("Save failed: " + e.message, "err"); }
+    btn.disabled = false;
+  }
+};
+function sw(id, checked, label) {
+  return `<label class="sw" for="${id}"><input id="${id}" type="checkbox" ${checked ? "checked" : ""}><span class="knob"></span>${esc(label)}</label>`;
+}
+
+async function restartDevice() {
+  try { await api.post("/api/system/restart"); } catch (e) { /* connection drops as it reboots */ }
+  toast("Restarting…");
+  if (S.demo) return;
+  const ok = await waitForReboot();
+  toast(ok ? "Miner is back online." : "The miner did not come back within 90 s. Check its display.", ok ? "" : "err");
+  if (ok) location.reload();
+}
+
+/* ---------------- Swarm ---------------- */
+pages.swarm = {
+  mount(v) {
+    this.ips = store.get("nq-swarm", []);
+    this.data = {};
+    v.innerHTML = `
+      <div class="grid"><section class="sec s12">
+        <div class="hd"><h2>Swarm</h2><span class="aside" id="swAside"></span></div>
+        <div class="toolbar">
+          <input id="swAdd" type="text" placeholder="Add by IP, e.g. 192.168.1.46">
+          <button class="btn" type="button" id="swAddBtn">Add</button>
+          <button class="btn primary" type="button" id="swScan">Scan network</button>
+        </div>
+        <div class="note" id="swNote">Scanning checks every address on this miner's /24 subnet from your browser.</div>
+        <div class="tablewrap" style="margin-top:12px"><table><thead><tr>
+          <th>Host</th><th>IP</th><th>Model</th><th class="n">Hashrate</th><th class="n">Temp</th><th class="n">Power</th><th class="n">Best</th><th class="n">Shares</th><th class="n">Uptime</th><th>Firmware</th><th></th>
+        </tr></thead><tbody id="swBody"></tbody></table></div>
+      </section></div>`;
+    $("#swAddBtn").addEventListener("click", () => { const ip = $("#swAdd").value.trim(); if (/^\d+\.\d+\.\d+\.\d+$/.test(ip)) { this.add(ip); $("#swAdd").value = ""; this.poll(ip); } else toast("Enter an IPv4 address.", "warn"); });
+    $("#swScan").addEventListener("click", () => this.scan());
+    $("#swBody").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-rm]"); if (b) { this.ips = this.ips.filter(i => i !== b.dataset.rm); store.set("nq-swarm", this.ips); this.draw(); }
+    });
+    if (S.demo) { this.ips = Object.keys(DEMO.swarm); }
+    every(30000, () => this.ips.forEach(ip => this.poll(ip)));
+    this.draw();
+  },
+  add(ip) { if (!this.ips.includes(ip)) { this.ips.push(ip); store.set("nq-swarm", this.ips); } },
+  async info(ip, t = 2500) {
+    if (S.demo) { if (DEMO.swarm[ip]) return DEMO.swarm[ip]; throw new Error("down"); }
+    const c = new AbortController(); const tm = setTimeout(() => c.abort(), t);
+    try { const r = await fetch(`http://${ip}/api/system/info`, { signal: c.signal }); if (!r.ok) throw new Error(r.status); return await r.json(); }
+    finally { clearTimeout(tm); }
+  },
+  async poll(ip) { try { this.data[ip] = await this.info(ip, 5000); } catch (e) { this.data[ip] = null; } this.draw(); },
+  async scan() {
+    const me = S.sys && S.sys.network && S.sys.network.ipAddr;
+    if (!me && !S.demo) { toast("This miner's IP is unknown.", "err"); return; }
+    const base = (me || "192.168.1.1").split(".").slice(0, 3).join(".");
+    const btn = $("#swScan"); btn.disabled = true;
+    const queue = Array.from({ length: 254 }, (_, i) => `${base}.${i + 1}`);
+    let done = 0, found = 0;
+    const worker = async () => { while (queue.length) { const ip = queue.shift();
+      try { const d = await this.info(ip); if (isMinerInfo(d)) { this.add(ip); this.data[ip] = d; found++; this.draw(); } } catch (e) {}
+      done++; $("#swNote").textContent = `Scanning ${base}.0/24 · ${done}/254 · ${found} found`; } };
+    await Promise.all(Array.from({ length: 24 }, worker));
+    btn.disabled = false; $("#swNote").textContent = `Scan finished · ${found} miners on ${base}.0/24`;
+  },
+  draw() {
+    const rowsH = this.ips.slice().sort((a, b) => a.split(".").map(Number).reduce((x, y) => x * 256 + y) - b.split(".").map(Number).reduce((x, y) => x * 256 + y)).map(ip => {
+      const d = this.data[ip];
+      if (d === undefined) return `<tr><td class="v dim">…</td><td>${esc(ip)}</td><td colspan="8" class="v dim">polling</td><td><button class="btn" data-rm="${esc(ip)}">Remove</button></td></tr>`;
+      if (d === null) return `<tr><td class="v crit">offline</td><td>${esc(ip)}</td><td colspan="8"></td><td><button class="btn" data-rm="${esc(ip)}">Remove</button></td></tr>`;
+      return `<tr><td><a href="http://${esc(ip)}/" target="_blank" rel="noopener">${esc(d.hostname || "—")}</a></td><td>${esc(ip)}</td>
+        <td>${esc(d.deviceModel || d.ASICModel || "—")}</td><td class="n v amber">${num(ths(d.hashRate || 0), 2)} TH/s</td>
+        <td class="n">${num(d.temp, 1)} °C</td><td class="n">${num(d.power, 0)} W</td><td class="n">${esc(typeof d.bestDiff === "string" ? d.bestDiff : si(d.bestDiff || 0))}</td>
+        <td class="n">${num(d.sharesAccepted)}</td><td class="n">${dur(d.uptimeSeconds)}</td><td>${esc(d.version || "")}</td>
+        <td><button class="btn" data-rm="${esc(ip)}">Remove</button></td></tr>`;
+    }).join("");
+    $("#swBody").innerHTML = rowsH || `<tr><td colspan="11" class="v dim" style="padding:18px 12px">No miners yet. Scan the network or add one by IP.</td></tr>`;
+    const live = Object.values(this.data).filter(Boolean);
+    $("#swAside").textContent = live.length ? `${live.length} online · ${num(ths(live.reduce((a, d) => a + (d.hashRate || 0), 0)), 2)} TH/s · ${num(live.reduce((a, d) => a + (d.power || 0), 0), 0)} W` : "";
+  }
+};
+
+/* ---------------- CAN ---------------- */
+pages.can = {
+  mount(v) {
+    v.innerHTML = `<div class="grid"><section class="sec s12"><div class="hd"><h2>CAN nodes</h2><span class="aside" id="canAside"></span></div>
+      <div class="tablewrap"><table><thead><tr><th>Node</th><th>MAC</th><th>Model</th><th class="n">Hashrate</th><th class="n">Temp</th><th class="n">Power</th><th>Firmware</th><th></th></tr></thead>
+      <tbody id="canBody"></tbody></table></div></section></div>`;
+    $("#canBody").addEventListener("click", async (e) => {
+      const b = e.target.closest("[data-act]"); if (!b) return;
+      try { if (b.dataset.act === "remove") await api.del(`/api/v2/can/nodes/${b.dataset.id}`); else await api.post(`/api/v2/can/nodes/${b.dataset.id}/${b.dataset.act}`);
+        toast(`Sent ${b.dataset.act} to node ${b.dataset.id}.`); } catch (err) { toast(err.message, "err"); }
+    });
+    every(5000, () => this.load());
+  },
+  async load() {
+    let r; try { r = await api.get("/api/v2/can/nodes"); } catch (e) { $("#canBody").innerHTML = `<tr><td colspan="8" class="v crit">${esc(e.message)}</td></tr>`; return; }
+    $("#canAside").textContent = `fleet ${num(ths(r.fleet.hashRate || 0), 2)} TH/s · ${num(r.fleet.power, 0)} W`;
+    $("#canBody").innerHTML = (r.nodes || []).map(n => `<tr><td>${n.isMaster ? "master" : "#" + n.id}${n.active ? "" : ' <span class="v crit">inactive</span>'}</td><td>${esc(n.mac)}</td><td>${esc(n.deviceModel || "")}</td>
+      <td class="n v amber">${num(ths(n.hashRate || 0), 2)} TH/s</td><td class="n">${num(n.temp, 1)} °C</td><td class="n">${num(n.power, 0)} W</td><td>${esc(n.version || "")}</td>
+      <td>${n.isMaster ? "" : `<button class="btn" data-act="identify" data-id="${n.id}">Identify</button> <button class="btn" data-act="restart" data-id="${n.id}">Restart</button> <button class="btn danger" data-act="remove" data-id="${n.id}">Forget</button>`}</td></tr>`).join("");
+  }
+};
+
+/* ---------------- System ---------------- */
+pages.system = {
+  mount(v) {
+    v.innerHTML = `
+      <div class="grid">
+        <section class="sec s4"><div class="hd"><h2>Device</h2></div><div class="list" id="sysRows"></div></section>
+        <section class="sec s4"><div class="hd"><h2>Update</h2></div>
+          <div class="upl">
+            <div class="lbl">Firmware · build/esp-miner.bin</div>
+            <div class="toolbar" style="margin:0"><input type="file" id="fwFile" accept=".bin" style="flex:1 1 auto;min-width:0"><button class="btn primary" type="button" id="fwBtn">Flash</button></div>
+            <div class="track bar"><i id="fwBar" style="width:0"></i></div>
+            <div class="lbl" style="margin-top:12px">Web interface · build/www.bin</div>
+            <div class="toolbar" style="margin:0"><input type="file" id="wwwFile" accept=".bin" style="flex:1 1 auto;min-width:0"><button class="btn primary" type="button" id="wwwBtn">Flash</button></div>
+            <div class="track mint bar"><i id="wwwBar" style="width:0"></i></div>
+            <div class="note">Flash firmware first, then the web interface. The miner writes to its inactive slot and only switches after the image verifies.</div>
+          </div></section>
+        <section class="sec s4"><div class="hd"><h2>Control</h2></div>
+          <div class="form">
+            <div class="field"><label>Restart</label><div class="ctl"><button class="btn" type="button" id="rsBtn">Restart miner</button></div></div>
+            <div class="field"><label>ASIC power</label><div class="ctl"><button class="btn danger" type="button" id="sdBtn">Stop mining</button></div></div>
+            <div class="field"><label>Best share, counters</label><div class="ctl"><button class="btn danger" type="button" id="rstBtn">Reset statistics</button></div></div>
+            <div class="field"><label>Crash dump</label><div class="ctl" id="cdCtl"><span class="note">checking…</span></div></div>
+          </div></section>
+        <section class="sec s12"><div class="hd"><h2>Found blocks</h2><span class="aside" id="fbAside"></span></div>
+          <div class="tablewrap"><table><thead><tr><th>When</th><th class="n">Height</th><th class="n">Network difficulty</th><th>Network</th><th class="n">Share</th><th>Pool</th><th>Merged mining</th></tr></thead>
+            <tbody id="fbBody"></tbody></table></div>
+          <div class="toolbar" style="margin-top:12px"><span class="note" id="fbNote" style="flex:1 1 240px;min-width:0"></span><button class="btn danger" type="button" id="fbReset">Clear counter and record</button></div></section>
+        <section class="sec s12"><div class="hd"><h2>Live log</h2><span class="aside" id="logAside">disconnected</span></div>
+          <div class="toolbar"><input id="logFilter" type="text" placeholder="Filter, e.g. asic_result or error">
+            <button class="btn" type="button" id="logPause">Pause</button><button class="btn" type="button" id="logClear">Clear</button><button class="btn" type="button" id="logSave">Download</button></div>
+          <div class="logbox" id="logBox"></div></section>
+      </div>`;
+    this.bindUpdate("fw", "/api/system/OTA"); this.bindUpdate("www", "/api/system/OTAWWW");
+    $("#rsBtn").addEventListener("click", () => restartDevice());
+    armed($("#sdBtn"), async () => { try { await api.post("/api/system/shutdown"); toast("ASICs powered down. Restart the miner to resume."); } catch (e) { toast(e.message, "err"); } });
+    armed($("#rstBtn"), async () => { try { await api.post("/api/system/reset-stats"); toast("Statistics reset."); } catch (e) { toast(e.message, "err"); } });
+    this.coredump(); this.logs();
+    every(10000, () => this.loadInfo()); every(15000, () => this.foundBlocks());
+    armed($("#fbReset"), async () => { try { await api.post("/api/system/reset-found-blocks"); toast("Found-block counter cleared."); this.foundBlocks(true); } catch (e) { toast(e.message, "err"); } });
+  },
+  async foundBlocks(refetch) {
+    if (refetch || !S.dash) { try { S.dash = await api.get("/api/v2/dashboard"); } catch (e) { return; } }
+    const d = S.dash, log = d.foundBlockLog || [], total = d.performance.totalFoundBlocks || 0;
+    $("#fbAside").textContent = `${num(d.performance.foundBlocks || 0)} this session · ${num(total)} all time`;
+    $("#fbBody").innerHTML = log.map(e => `<tr>
+      <td>${e.time ? esc(new Date(e.time * 1000).toLocaleString()) : "uptime " + dur(e.uptime)}</td><td class="n">${e.height ? num(e.height) : "—"}</td>
+      <td class="n">${si(e.netDiff || 0)}</td><td class="${e.chain === "bitcoin" || (!e.chain && e.netDiff >= MAINNET_MIN_DIFF) ? "v amber" : "v dim"}">${e.chain === "bitcoin" ? "Bitcoin" : e.chain === "mismatch" ? "other chain" : netKind(e.netDiff || 0)}</td>
+      <td class="n">${si(e.shareDiff || 0)}</td><td>${esc(e.pool || "")} ${esc(e.protocol || "")}</td><td>${esc(e.merged || "none")}</td></tr>`).join("")
+      || `<tr><td colspan="7" class="v dim" style="padding:14px 12px">No found blocks recorded.</td></tr>`;
+    const unrecorded = Math.max(0, total - log.length);
+    $("#fbNote").textContent = unrecorded ? `${unrecorded} block${unrecorded > 1 ? "s were" : " was"} counted before this firmware kept a record, so ${unrecorded > 1 ? "they" : "it"} can't be identified.` :
+      "A share counts as a block when it beats its job's own target. Test networks run near difficulty 1, so the network column tells them apart.";
+  },
+  unmount() { if (this.ws) { this.ws.onclose = null; this.ws.close(); this.ws = null; } clearInterval(this.demoLog); },
+  async loadInfo() {
+    try { S.sys = await api.get("/api/v2/system"); } catch (e) { return; }
+    const s = S.sys, n = s.network || {}, m = s.memory || {};
+    $("#sysRows").innerHTML = rows([["Model", s.deviceModel + " · " + s.asicModel], ["Firmware", s.version], ["Uptime", dur(s.uptimeSeconds)], ["Last reset", resetText(s.lastResetReason), /PANIC|WATCHDOG|BROWNOUT/.test(s.lastResetReason) ? "warn" : ""],
+      ["Hostname", n.hostname], ["IP", n.ipAddr], ["MAC", n.macAddr], ["Wi-Fi", (n.ssid || "—") + " · " + (n.wifiRSSI ?? "—") + " dBm"], ["Status", n.wifiStatus],
+      ["Free PSRAM", num((m.freeHeap || 0) / 1024) + " kB"], ["Free internal RAM", num((m.freeHeapInt || 0) / 1024) + " kB", (m.freeHeapInt || 0) < 30000 ? "warn" : ""]]);
+  },
+  bindUpdate(k, path) {
+    $(`#${k}Btn`).addEventListener("click", async () => {
+      const f = $(`#${k}File`).files[0]; if (!f) { toast("Choose a .bin file first.", "warn"); return; }
+      if (k === "www" && !/www/i.test(f.name)) { toast("That doesn't look like www.bin.", "warn"); return; }
+      if (k === "fw" && /www/i.test(f.name)) { toast("That's the web interface image. Use the lower slot.", "warn"); return; }
+      const btn = $(`#${k}Btn`); btn.disabled = true;
+      try {
+        await upload(path, f, p => $(`#${k}Bar`).style.width = p + "%");
+        toast(k === "fw" ? "Firmware written. The miner restarts now." : "Web interface written.");
+        if (k === "fw" && !S.demo) { const ok = await waitForReboot(120); if (ok) location.reload(); else toast("The miner did not come back within 2 minutes.", "err"); }
+        if (k === "www" && !S.demo) setTimeout(() => location.reload(), 1500);
+      } catch (e) { toast("Upload failed: " + e.message, "err"); $(`#${k}Bar`).style.width = "0"; }
+      btn.disabled = false;
+    });
+  },
+  async coredump() {
+    const el = $("#cdCtl");
+    let r; try { r = await api.get("/api/system/coredump/summary"); } catch (e) { el.innerHTML = `<span class="note">not available in this firmware</span>`; return; }
+    if (!r.available) { el.innerHTML = `<span class="note">none stored</span>`; return; }
+    el.innerHTML = `<span class="note v warn">${esc(r.task || "dump")} · ${esc(r.pc || "")}</span> <a class="btn" href="/api/system/coredump" style="line-height:28px;text-decoration:none">Download</a> <button class="btn danger" type="button" id="cdErase">Erase</button>`;
+    armed($("#cdErase"), async () => { try { await api.del("/api/system/coredump"); this.coredump(); } catch (e) { toast(e.message, "err"); } });
+  },
+  logs() {
+    const box = $("#logBox"), lines = [], MAX = 3000;
+    let paused = false, filter = "";
+    const cls = (l) => / E \(|error|fail/i.test(l) ? "e" : / W \(|warn/i.test(l) ? "w" : /accepted|FOUND BLOCK/i.test(l) ? "s" : "";
+    const paint = () => {
+      const show = filter ? lines.filter(l => l.toLowerCase().includes(filter)) : lines;
+      box.innerHTML = show.slice(-800).map(l => `<span class="${cls(l)}">${esc(l)}</span>`).join("\n");
+      if (!paused) box.scrollTop = box.scrollHeight;
+    };
+    const push = (t) => { for (const l of String(t).replace(/\x1b\[[0-9;]*m/g, "").split("\n")) if (l.trim()) lines.push(new Date().toTimeString().slice(0, 8) + " " + l); if (lines.length > MAX) lines.splice(0, lines.length - MAX); if (!paused) paint(); };
+    $("#logFilter").addEventListener("input", e => { filter = e.target.value.toLowerCase(); paint(); });
+    $("#logPause").addEventListener("click", e => { paused = !paused; e.target.textContent = paused ? "Resume" : "Pause"; if (!paused) paint(); });
+    $("#logClear").addEventListener("click", () => { lines.length = 0; paint(); });
+    $("#logSave").addEventListener("click", () => {
+      const blob = new Blob([lines.join("\n") + "\n"], { type: "text/plain" });
+      const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
+      a.download = "logs_" + new Date().toISOString().replace(/[-:]/g, "").replace("T", "_").slice(0, 15) + ".txt"; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    });
+    if (S.demo) { DEMO.log.forEach(push); this.demoLog = setInterval(() => push(DEMO.log[Math.floor(Math.random() * DEMO.log.length)]), 1500); $("#logAside").textContent = "demo stream"; return; }
+    const connect = () => {
+      const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/ws");
+      this.ws = ws;
+      ws.onopen = () => $("#logAside").textContent = "streaming";
+      ws.onmessage = (e) => push(e.data);
+      ws.onclose = () => { $("#logAside").textContent = "reconnecting…"; setTimeout(() => { if (this.ws === ws) connect(); }, 3000); };
+    };
+    connect();
+  }
+};
+
+/* =====================================================================
+   Router
+   ===================================================================== */
+let current = null;
+async function route() {
+  const name = (location.hash || "#dashboard").slice(1);
+  const page = pages[name] ? name : "dashboard";
+  if (current && pages[current].unmount) pages[current].unmount();
+  pageTimers.forEach(clearInterval); pageTimers = [];
+  current = page;
+  $$("#tabs a").forEach(a => a.classList.toggle("on", a.dataset.v === page));
+  const v = $("#view"); v.innerHTML = "";
+  await pages[page].mount(v);
+  if (pages[page].render) pages[page].render();
+  window.scrollTo(0, 0);
+}
+$("#identifyBtn").addEventListener("click", async () => {
+  try { await api.get("/api/v2/identify"); toast("The miner's display is blinking."); } catch (e) { toast("Identify failed: " + e.message, "err"); }
+});
+
+/* =====================================================================
+   Demo fixtures: the shape of a real NerdQX response, used only when this page
+   is opened somewhere other than the miner (e.g. a design preview)
+   ===================================================================== */
+const DEMO = {
+  sys: { deviceModel: "NerdQX", asicModel: "BM1370", version: "v1.1.0", uptimeSeconds: 15127, lastResetReason: "SYSTEM.RESET_POWERON",
+    network: { hostname: "NerdQx", ssid: "HomeWiFi", ipAddr: "192.168.1.213", macAddr: "AA:BB:CC:11:22:33", wifiStatus: "Connected", wifiRSSI: -55 },
+    memory: { freeHeap: 4412000, freeHeapInt: 96400 } },
+  dash: {
+    system: { uptime: 15127, shutdown: false, boardError: 0, overheatTemp: 70, vrOverheatTemp: 75 },
+    performance: { hashRate: 7907.8, hashRate1m: 7998.5, hashRate10m: 8000.4, hashRate1h: 7980.2, hashRate1d: 7803.4,
+      windows: [{ span: 60, hashRate: 7998.5, coveredSec: 60, full: true }, { span: 600, hashRate: 8000.4, coveredSec: 600, full: true },
+                { span: 3600, hashRate: 7980.2, coveredSec: 3600, full: true }, { span: 86400, hashRate: 7803.4, coveredSec: 15127, full: false }], bestDiff: 12400000, bestSessionDiff: 2190000,
+      sharesAccepted: 736, sharesRejected: 0, foundBlocks: 0, totalFoundBlocks: 1, frequency: 988, asicCount: 4, smallCoreCount: 2040 },
+    power: { watts: 153.0, min: 50, max: 240, voltage: 12.41, voltageMin: 11, voltageMax: 13, currentA: 12.47, currentAMin: 0, currentAMax: 20, coreVoltageActual: 1.2094, coreVoltageSet: 1210 },
+    thermal: { asicTemp: 65.0, vrTemp: 63.2, vrTempInt: 66.5, asicTemps: [64.1, 64.6, 64.2, 65.0], fans: [{ speed: 41, rpm: 1450 }, { speed: 97, rpm: 5601 }] },
+    asics: [{ temp: 64.13, freq: 987.5, errPct: 0.21, hashRate: 2001.4, hashRate10m: 1994.9, windowSamples: 120, vsPeersPct: 0.10, vsExpectedPct: -0.97, shares: 1394, shareExpPct: 25.04, sharesZ: 0.11, health: 0, healthReason: "", bestDiff: 2190000 },
+            { temp: 64.61, freq: 987.5, errPct: 0.34, hashRate: 2032.4, hashRate10m: 1993.1, windowSamples: 120, vsPeersPct: 0.01, vsExpectedPct: -1.06, shares: 1366, shareExpPct: 25.04, sharesZ: -0.76, health: 0, healthReason: "", bestDiff: 875000 },
+            { temp: 64.20, freq: 981.25, errPct: 0.62, hashRate: 1971.8, hashRate10m: 1979.6, windowSamples: 120, vsPeersPct: -0.12, vsExpectedPct: -1.10, shares: 1354, shareExpPct: 24.88, sharesZ: -0.91, health: 0, healthReason: "", bestDiff: 412000 },
+            { temp: 65.01, freq: 987.5, errPct: 0.18, hashRate: 1972.2, hashRate10m: 1996.3, windowSamples: 120, vsPeersPct: 0.02, vsExpectedPct: -0.90, shares: 1448, shareExpPct: 25.04, sharesZ: 1.78, health: 0, healthReason: "", bestDiff: 1240000 }],
+    tuner: { enabled: true, mode: 0, state: "measuring", blocker: "regulator current", base: 987.5, voltage: 1265, phaseRemainingSec: 74,
+      lastEvent: { ago: 1260, text: "ASIC 2 unstable (96.4% of expected, 1.02% errors): trim -6.25 MHz" } },
+    sharePath: { jobLatencyMs: { last: 6.1, avg: 6.4, count: 131 }, nonceToSubmitMs: { last: 2.9, avg: 3.1, count: 498 }, submitToAcceptMs: { last: 17.8, avg: 18.6, count: 498 }, lastAcceptAgeSec: 7, lastRejectAgeSec: -1 },
+    stratum: { poolMode: 0, usingFallback: false, pools: [
+      { connected: true, active: true, pingRtt: 12.6, pingLoss: 0, stratumRttMs: { last: 17.8, avg: 18.6, count: 498 }, activeProtocol: 0, encrypted: false, poolDifficulty: 1024, networkDifficulty: 1.32e14,
+        accepted: 736, rejected: 0, host: "parasite.wtf", port: 42069, user: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.NerdQx" },
+      { connected: false, active: false, host: "solo.ckpool.org", port: 3333, user: "bc1q….NerdQx" }] },
+    can: { hasExtension: false, enabled: false },
+    coinbase: { blockHeaders: [{ pool: 0, blockHeight: 967720, networkDifficulty: 1.32e14, coinbaseValueTotalSatoshis: 313911587, coinbaseValueUserSatoshis: 100000000,
+      verificationOk: true, outputs: 3, payouts: 2, mergedMining: "",
+      chain: { status: "bitcoin", jobHeight: 967720, bitcoinTip: 967719, heightDelta: 0, jobDifficulty: 1.32e14, bitcoinDifficulty: 1.32e14, reason: "" }, commitments: [{ type: "witness", len: 36, tag: "", hex: "aa21a9ed4099c0a297fe47f0707e76a913006733" }] }] },
+    foundBlockLog: []
+  },
+  net: { updatedAgeSec: 42, tipAgeSec: 42, price: 81616, blockHeight: 967719, blocksToHalving: 82281, netHash: 9.38e20, netDifficulty: 1.32e14,
+    fastestFee: 2, halfHourFee: 1, hourFee: 1, mempoolUrl: "https://mempool.space", mempoolCustom: false },
+  mem: { at: 1, tip: 967719, count: 12840, vsize: 7.4e6, fees: { fastestFee: 2, halfHourFee: 1, hourFee: 1, economyFee: 1 },
+    adj: { remainingBlocks: 1977, difficultyChange: 1.42 },
+    blocks: [[967719, 412, 3104, "Foundry USA", [1, 14]], [967718, 1180, 2871, "AntPool", [1, 21]], [967717, 1904, 3362, "ViaBTC", [1, 9]],
+             [967716, 2610, 2550, "F2Pool", [2, 33]], [967715, 3301, 3018, "MARA Pool", [1, 12]], [967714, 3790, 2944, "SpiderPool", [1, 18]], [967713, 4630, 3208, "Foundry USA", [1, 11]]]
+      .map(([h, age, tx, pool, fr]) => ({ height: h, timestamp: Date.now() / 1000 - age, tx_count: tx, weight: 3.6e6 + (h % 5) * 7e4, extras: { pool: { name: pool }, feeRange: fr } })) },
+  settings: { asicModel: "BM1370", deviceModel: "NerdQX", version: "v1.1.0", apActive: false, can: { hasExtension: false, enabled: false },
+    frequency: 985, coreVoltage: 1210, vrFrequency: 25011, vrFrequencyAuto: true, vrReferenceFrequency: 777, defaultFrequency: 777, defaultCoreVoltage: 1200, defaultVrFrequency: 35000, ecoFrequency: 495, ecoCoreVoltage: 1085,
+    absMinCoreVoltage: 1000, absMaxCoreVoltage: 1375, absMaxFrequency: 1250, frequencyOptions: [495, 525, 600, 700, 777, 850, 900, 950, 1000],
+    voltageOptions: [1085, 1120, 1150, 1200, 1250, 1300, 1350], poolMode: 0, poolBalance: 50, stratumKeep: 1, jobInterval: 500, stratumDifficulty: 1024,
+    pools: [{ url: "parasite.wtf", port: 42069, user: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.NerdQx", enonceSubscribe: false, tls: false, protocol: 0, sv2AuthorityPubkey: "", sv2ChannelType: 0, sv2RequireAuth: false, coinbaseVerifyMode: 1, coinbaseMaxFee: 2, coinbaseVerifyForce: false },
+            { url: "solo.ckpool.org", port: 3333, user: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.NerdQx", enonceSubscribe: false, tls: false, protocol: 0, sv2AuthorityPubkey: "", sv2ChannelType: 0, sv2RequireAuth: false, coinbaseVerifyMode: 0, coinbaseMaxFee: 2, coinbaseVerifyForce: false }],
+    fans: [{ label: "Fan 1", mode: 2, manualSpeed: 70, overheatTemp: 70, pid: { targetTemp: 65, p: 6, i: 0.1, d: 10 } }, { label: "Fan 2", mode: 3, manualSpeed: 100, overheatTemp: 90, pid: { targetTemp: 65, p: 6, i: 0.1, d: 10 } }],
+    invertFanPolarity: 0, hostname: "NerdQx", ssid: "HomeWiFi", mempoolCustom: false, mempoolUrl: "https://mempool.space", flipScreen: 1, invertScreen: 0, autoScreenOff: 1,
+    tuner: { enabled: true, mode: 0, freqMin: 700, freqMax: 1000, voltMin: 1080, voltMax: 1300, fanCap: 60, tempLimit: 70, powerCap: 200 },
+    boardLimits: { absMaxFrequency: 1250, absMinCoreVoltage: 1050, absMaxCoreVoltage: 1375, vrTripA: 142, maxPowerW: 240, asicCount: 4, smallCoreCount: 2040, powerK: 0.0915, inputOverheadW: 18 } },
+  tuner: { enabled: true, mode: 0, state: "measuring", phaseRemainingSec: 74, base: 987.5, voltage: 1265, voltageMeasured: 1263, holds: 4, plateau: 987.5,
+    railLimited: false, blocker: "regulator current", autoDisabled: false, window: { fan: 37, power: 171, temp: 65.1 },
+    chips: [{ freq: 987.5, trim: 0, ratio: 0.991, errPct: 0.21, status: 0 }, { freq: 987.5, trim: 0, ratio: 0.989, errPct: 0.34, status: 0 },
+            { freq: 981.25, trim: -6.25, ratio: 0.988, errPct: 0.62, status: 0 }, { freq: 987.5, trim: 0, ratio: 0.991, errPct: 0.18, status: 0 }],
+    lastGood: { base: 987.5, voltage: 1265, trims: [0, 0, -6.25, 0] },
+    events: [{ ago: 1260, text: "ASIC 2 unstable (96.4% of expected, 1.02% errors): trim -6.25 MHz" }, { ago: 1680, text: "proven: 987.50 MHz / 1265 mV" },
+             { ago: 2100, text: "climb: base -> 987.50 MHz (fan 35%, 169 W)" }, { ago: 2280, text: "stable: trying 1265 mV" },
+             { ago: 2820, text: "proven: 975.00 MHz / 1270 mV" }, { ago: 3360, text: "more voltage before the next climb: 1270 mV" },
+             { ago: 3540, text: "3 chip(s) unstable after the climb: base -> 975.00 MHz" }],
+    board: { absMaxFrequency: 1250, absMinCoreVoltage: 1050, absMaxCoreVoltage: 1375, vrTripA: 142, maxPowerW: 240, asicCount: 4, smallCoreCount: 2040, powerK: 0.0915, inputOverheadW: 18 } },
+  swarm: { "192.168.1.46": { hostname: "NerdQAxe++", deviceModel: "NerdQAxe++", hashRate: 4810.2, temp: 61.2, power: 77.4, bestDiff: "48.2M", sharesAccepted: 12044, uptimeSeconds: 288000, version: "v1.0.37.1" },
+           "192.168.1.213": { hostname: "NerdQx", deviceModel: "NerdQX", hashRate: 8000.4, temp: 65.0, power: 153.0, bestDiff: "12.4M", sharesAccepted: 736, uptimeSeconds: 15127, version: "v1.1.0" } },
+  log: ["asic_result: (Pri) Job ID: 48 AsicNr: 3 Ver: 24EC4000 Nonce 869F8751 diff 5160.7/1024/2.19M", "stratum task (Pri): message result accepted",
+        "power_management: vin: 12.41, iin: 12.30, pin: 152.75, vout: 1.21, iout: 109.25", "emc2302: fan speed: 1450RPM", "create_jobs_task: (Pri) New Work Received 6a95e6d70002460d",
+        "history: hashrate: 1m:8001.592GH 10m:8020.398GH 1h:8011.676GH", "hashrate_monitor: chip hashrates: 2001.46GH/s / 2065.88GH/s / 1972.25GH/s / 2049.56GH/s"]
+};
+function demoApi(method, path) {
+  const r = (x) => new Promise(res => setTimeout(() => res(JSON.parse(JSON.stringify(x))), 80));
+  if (method !== "GET") return r({ ok: true });
+  if (path.startsWith("/api/v2/dashboard")) { const d = JSON.parse(JSON.stringify(DEMO.dash)); d.system.uptime += Math.floor(performance.now() / 1000);
+    d.asics.forEach(a => a.hashRate *= 0.97 + Math.random() * 0.06); d.performance.hashRate = d.asics.reduce((x, a) => x + a.hashRate, 0);
+    if (location.search.includes("gbt")) Object.assign(d.stratum.pools[0], { host: "192.168.1.10", port: 8332, user: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", poolDifficulty: 1.32e14, stratumRttMs: null, accepted: 0,
+      gbt: { active: true, longPoll: true, emptyJob: false, height: 967720, txCount: 3104, fees: 1911587, coinbaseValue: 314411587, templateKb: 2412, fetchMs: 3870, templateAgeS: 312, nodeAgeS: 0,
+             blocksSubmitted: 0, blocksAccepted: 0, lastBlock: "", lastResult: "", lastError: "", payout: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4" } });
+    return r(d); }
+  if (path.startsWith("/api/v2/settings") && location.search.includes("gbt")) { const st = JSON.parse(JSON.stringify(DEMO.settings));
+    Object.assign(st.pools[0], { url: "192.168.1.10", port: 8332, user: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", protocol: 2 }); return r(st); }
+  if (path.startsWith("/api/v2/system")) return r(DEMO.sys);
+  if (path.startsWith("/api/v2/tuner")) return r(DEMO.tuner);
+  if (path.startsWith("/api/v2/network")) return r(DEMO.net);
+  if (path.startsWith("/api/v2/settings")) return r(DEMO.settings);
+  if (path.startsWith("/api/v2/wifi/scan")) return r({ networks: [{ ssid: "HomeWiFi", rssi: -55, authmode: 3 }, { ssid: "Neighbor-5G", rssi: -78, authmode: 3 }, { ssid: "Guest", rssi: -81, authmode: 0 }] });
+  if (path.startsWith("/api/system/coredump/summary")) return r({ available: false });
+  if (path.startsWith("/api/v2/identify")) return r({ ok: true });
+  return Promise.reject(new Error("not in demo"));
+}
+
+/* =====================================================================
+   Boot
+   ===================================================================== */
+(async function boot() {
+  // The miner serves plain http. Anywhere else (a design preview, a file) there is no API: show demo data.
+  // On the miner a slow first response must never turn into fake numbers, so it just keeps retrying.
+  if (location.protocol !== "http:") { S.demo = true; S.sys = DEMO.sys; }
+  else { try { S.sys = await api.get("/api/v2/system", 8000); S.sysAt = Date.now(); } catch (e) { S.sys = null; } }
+  try { S.dash = await api.get("/api/v2/dashboard"); } catch (e) {}
+  renderChrome();
+  window.addEventListener("hashchange", route);
+  await route();
+  refreshNet();
+  // dashboard data every 5 s while it is on screen, every 15 s otherwise (keeps the header current)
+  setInterval(() => { if (current === "dashboard" || Date.now() - dashAt > 15000) refreshDash(); }, 5000);
+  setInterval(refreshNet, 60000);
+})();
+</script>
+</body>
+</html>

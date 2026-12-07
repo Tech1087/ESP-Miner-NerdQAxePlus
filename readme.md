@@ -1,167 +1,216 @@
-<a href="https://github.com/shufps/nerd-os-rs"><img src="docs/images/nerd-os-rs-banner.svg" alt="NerdOS continues in Rust: shufps/nerd-os-rs" width="100%"></a>
-
 [![](https://dcbadge.vercel.app/api/server/3E8ca2dkcC)](https://discord.gg/3E8ca2dkcC)
 
-# NerdOS (ESP-Miner-NerdQAxePlus)
+# NerdQX custom firmware (ESP-Miner-NerdQAxePlus fork)
 
-Firmware for the NerdAxe and NerdQAxe family of Bitcoin miners (ESP32-S3, ESP-IDF 5.3). It started as a fork of the NerdAxe firmware, modified for the [NerdQAxe+](https://github.com/shufps/qaxe).
+| Supported target | ESP32-S3 · NerdQX (`BOARD=NERDQX`, 4× BM1370) |
+| ----------------- | --------------------- |
+| Based on | [shufps/ESP-Miner-NerdQAxePlus](https://github.com/shufps/ESP-Miner-NerdQAxePlus) `v1.1.3` |
+| Toolchain | ESP-IDF v5.3.x (built and run with v5.3.4) |
 
-> [!IMPORTANT]
-> **Feature freeze:** this firmware is no longer developed. Its successor is [**nerd-os-rs**](https://github.com/shufps/nerd-os-rs), the Rust rewrite, where all new features and fixes go. Only security fixes are still made here.
->
-> nerd-os-rs runs on the same boards and uses the same settings on the device, so you can switch with the web flasher. It is currently in alpha; a stable release is expected within the next couple of weeks.
->
-> Please open pull requests against nerd-os-rs. Pull requests here are closed automatically.
+A fork of the official NerdQAxe firmware, tuned for the NerdQX. The firmware version follows
+the official release it is based on (currently **v1.1.3**). **Everything that differs from the
+official source is listed in [CHANGELOG.md](CHANGELOG.md).** In short:
+
+- **New web console** (single file, no npm) and a **six-page LCD console**: per-chip data, share
+  path timing, chain check, merged-mining detection, solo odds, found-block log.
+- **Auto-tuner:** clock, per-chip trim and core voltage within limits you set (temperature,
+  power, fan noise), with the last proven point kept across restarts.
+- **Bitcoin Core (solo)** pool mode: mine from your own node with `getblocktemplate`
+  ([docs/BITCOIN_CORE.md](docs/BITCOIN_CORE.md)).
+- **Latency and Wi-Fi tuning** (HT20, 1 kHz tick, lwIP in IRAM, faster TCP retransmit), faster
+  logging, core dumps readable over the API.
+- **Removed:** AxeOS, InfluxDB, Discord alerts, OTP.
+
+Other `BOARD` targets come from the official tree but are not tested in this fork. For them, and
+for the official releases and web flasher, use the
+[official repository](https://github.com/shufps/ESP-Miner-NerdQAxePlus) (or its successor
+[nerd-os-rs](https://github.com/shufps/nerd-os-rs)).
 
 Credits to the devs:
+- Official NerdQAxe firmware: @shufps and contributors
 - BitAxe devs on OSMU: @skot/ESP-Miner, @ben and @jhonny
 - NerdAxe dev @BitMaker
+- Bitcoin Core mode ported from nerd-os-rs
 
-## Supported boards
+License: GPL-3.0 (see [LICENSE](LICENSE)).
 
-| Device | `BOARD` | ASIC |
-| --- | --- | --- |
-| NerdAxe | `NERDAXE` | 1× BM1366 |
-| NerdAxe Gamma | `NERDAXEGAMMA` | 1× BM1370 |
-| NerdAxe Gaia | `NERDAXEGAIA` | 1× BM1373 |
-| NerdQAxe+ | `NERDQAXEPLUS` | 4× BM1368 |
-| NerdQAxe++ | `NERDQAXEPLUS2` | 4× BM1370 |
-| NerdQX | `NERDQX` | 4× BM1370 |
-| NerdHaxe-γ | `NERDHAXEGAMMA` | 6× BM1370 |
-| NerdOCTAXE+ | `NERDOCTAXEPLUS` | 8× BM1368 |
-| NerdOCTAXE-γ | `NERDOCTAXEGAMMA` | 8× BM1370 |
-| NerdEKO | `NERDEKO` | 12× BM1370 |
-| Q1370 | `Q1370` | 4× BM1370 |
-| Q1373 | `Q1373` | 4× BM1373 |
-
-## Installing and updating
-
-For new installations, use [nerd-os-rs](https://github.com/shufps/nerd-os-rs). The releases of this firmware stay available here: https://github.com/shufps/ESP-Miner-NerdQAxePlus/releases
-
-### Web flasher (recommended)
-
-The [web flasher](https://shufps.github.io/nerdqaxe-web-flasher/) (a modified fork of the great [Bitaxe web flasher](https://github.com/bitaxeorg/bitaxe-web-flasher) by [Wantclue](https://github.com/WantClue)) is the easiest way to install or update the firmware on all Nerd*Axe variants. It uses the official releases of this repository and is always up to date.
-
-[<img src="https://github.com/user-attachments/assets/4168f23a-bfe7-4536-91e3-7af6df9a203a" style="border:5px solid red;width:200px">](https://shufps.github.io/nerdqaxe-web-flasher/)
-
-### Updates from the web UI
-
-A running device can update itself from the **System** page, directly from the GitHub releases (firmware and web UI in one step).
-
-### Flashing a factory binary with your own config
-
-You can also flash a factory binary from the releases together with a config file, e.g. to preconfigure WiFi and pool. This uses `bitaxetool` from the Docker image (see [Building the firmware](#building-the-firmware) for building the image):
+## Build and flash
 
 ```bash
-# clone the repository and create your config from the example
-git clone --recursive https://github.com/shufps/ESP-Miner-NerdQAxePlus
+git clone --recursive https://github.com/Tech1087/ESP-Miner-NerdQAxePlus
 cd ESP-Miner-NerdQAxePlus
-cp config.cvs.example config.cvs
-# edit config.cvs (stratumurl, wifi, ...)
-
-# put the device into bootloader mode (reset it with the boot button pressed), then:
-./docker/bitaxetool.sh --config config.cvs --firmware esp-miner-factory-NerdQAxe++-<version>.bin -p /dev/ttyACM0
+# with ESP-IDF v5.3.x set up (. $IDF_PATH/export.sh)
+export BOARD=NERDQX
+idf.py set-target esp32s3
+idf.py build
 ```
 
-## Building the firmware
+This gives `build/esp-miner.bin` (firmware) and `build/www.bin` (web interface).
 
-The firmware is built **with Docker only**. The image contains ESP-IDF 5.3.6, Node 20 for the web UI and the flashing tools, so nothing else needs to be installed on the system.
+- **Update a running miner:** System page → upload `esp-miner.bin`, wait for the restart, then
+  upload `www.bin`. Settings are kept.
+- **Over USB** (first install or recovery): `idf.py -p /dev/ttyACM0 flash monitor`. Writes the
+  firmware, the web interface and the bootloader; saved settings are kept.
 
-### Quick start
+If you downloaded the source as a ZIP instead of cloning, `components/libsecp256k1/libsecp256k1`
+is empty (GitHub ZIPs leave out submodules): run `git submodule update --init --recursive` in a
+clone, or clone with `--recursive` as above.
 
+## Other ways to build (from the official readme)
+
+### Using Docker
+
+Docker containers allow to use the toolchain without installing `esp-idf` on the system.
+
+#### 0. TL;DR - `esp-miner.bin`, `www.bin`
 ```bash
-# clone with submodules (or run `git submodule update --init --recursive` later)
-git clone --recursive https://github.com/shufps/ESP-Miner-NerdQAxePlus
-cd ESP-Miner-NerdQAxePlus
 
-# build the Docker image (only once)
-cd docker && ./build_docker.sh && cd ..
+# only once
+cd docker
+./build_docker.sh
+cd ..
 
-# select the board (see the table above) and build
+# only needed if you cloned without --recursive
+git submodule update --init --recursive
+
 export BOARD="NERDQAXEPLUS2"
 ./docker/idf.sh set-target esp32s3
+
+# after each change on the source code
 ./docker/idf.sh build
 ```
 
-Afterwards you will find `esp-miner.bin` and `www.bin` in the `build` directory. After changing the source code, `./docker/idf.sh build` is enough. After switching the board, run `set-target` again.
+Afterwards you will have a `esp-miner.bin` and `www.bin` in your `build` directory.
 
-### Working inside the Docker shell
 
-For everything beyond a plain build, start a shell in the container:
+#### 1. First build the docker container
+
+```bash
+cd docker
+./build_docker.sh
+```
+
+#### 2. How to use it
+
+There are several scripts in the `docker` directory but what is most flexible is to just start the container as bash via
 
 ```bash
 ./docker/idf-shell.sh
 ```
 
-The repository is mounted to `/home/builder/project`, and `/dev` is passed through for flashing. The shell provides `idf.py`, `esptool.py`, `bitaxetool` and `nvs_partition_gen.py`. The `builder` user has `uid:gid = 1000:1000` (like the main user on *buntu/Mint). Leave the shell with `exit`.
+You will get a new terminal that provides tools like:
+- `idf.py`
+- `bitaxetool`
+- `esptool.py`
+- `nvs_partition_gen.py`
 
-Build and flash with your config (inside the shell):
+The current repository will be mounted to `/home/builder/project`.
+
+The default `builder` user has `uid:gid = 1000:1000` (like the main user on *buntu/Mint)
+
+#### 3. Compiling & Flashing using the shell
+
+#### 3.1. Just flashing with dockered `bitaxetool` with factory binary
+
+(no `idf-shell.sh` version)
 
 ```bash
+./docker/bitaxetool.sh --config config.cvs --firmware esp-miner-factory-NERDQAXEPLUS-v1.0.10.bin -p /dev/ttyACM0
+```
+
+##### 3.2. Compiling & Flashing using BitAxe tool
+
+(inside of `idf-shell.sh`)
+
+```bash
+# start idf-shell
+./docker/idf-shell.sh
+
+# set board
 export BOARD="NERDQAXEPLUS2"
+
+# set target and build the binaries
 idf.py set-target esp32s3
-idf.py menuconfig   # optional, to change the sdkconfig
 idf.py build
 
-# either: merge all partitions into a factory binary and flash it with bitaxetool
+# merge all partitions including config into a single binary
 ./merge_bin.sh nerdqaxe+.bin
-bitaxetool --config config.cvs --firmware esp-miner-factory-nerdqaxe+.bin -p /dev/ttyACM0
 
-# or: create the config partition yourself, merge everything and flash with esptool
+bitaxetool --config config.cvs --firmware esp-miner-factory-nerdqaxe+.bin  -p /dev/ttyACM0
+```
+
+#### 3.3. All manual steps for building and flashing
+
+(inside of `idf-shell.sh`)
+
+```bash
+# start idf-shell
+./docker/idf-shell.sh
+
+# set board
+export BOARD="NERDQAXEPLUS2"
+
+# set target and build the binaries
+idf.py set-target esp32s3
+
+# optional if you want to change the sdkconfig
+idf.py menuconfig
+
+# build the binaries
+idf.py build
+
+# creat config.bin nvm partition from config.cvs
 nvs_partition_gen.py generate config.cvs config.bin 12288
+
+# merge all partitions including config into a single binary
 ./merge_bin_with_config.sh nerdqaxe+.bin
+
+# flash using esptool
 esptool.py --chip esp32s3 -p /dev/ttyACM0 -b 460800 \
   --before=default_reset --after=hard_reset write_flash \
   --flash_mode dio --flash_freq 80m --flash_size 16MB 0x0 nerdqaxe+.bin
 ```
 
-### Persistent panic core dumps
 
-Panic core dumps are an **opt-in diagnostic feature and are disabled in normal builds**. The raw dump can contain WiFi/pool credentials and other task RAM, and its HTTP download endpoint would expose that on the LAN, so it is only compiled in when explicitly requested. The single switch is `CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH`: `sdkconfig.coredump` enables it, and the firmware compiles the download endpoint in exactly when it is set.
+When done just `exit` the shell.
 
-In CI, tick the **`enable_coredump`** checkbox when dispatching the build workflow. If the tag belongs to a **pre-release**, the diagnostic build is published like any other pre-release (GitHub release and webflasher) and additionally attaches the matching `esp-miner-<board>.elf`. If the tag belongs to a stable release, the workflow fails, so a stable release never ships the download endpoint. Without a release, the build is only uploaded as workflow artifacts with a `-coredump` suffix (ELF included). For a local diagnostic build, layer the opt-in config on top of the defaults inside the Docker shell (`set-target` regenerates `sdkconfig`):
+
+### Without Docker
+
+Install bitaxetool from pip. pip is included with Python 3.4 but if you need to install it check <https://pip.pypa.io/en/stable/installation/>
+
+```
+pip install --upgrade bitaxetool
+```
+
+## Web interface
+
+The web UI is a single static page in `main/http_server/www/` (`index.html` plus bundled fonts). There is no npm or Node.js step: `idf.py build` gzips the folder with `main/http_server/gzip_www.py` and packs it into `build/www.bin`.
+
+To change the UI, edit `index.html` and rebuild. Opened from anywhere other than a miner (for example straight from disk), the page runs on built-in demo data, so layout changes can be checked in a browser before flashing.
+
+Update order over the network: flash `build/esp-miner.bin` first, then `build/www.bin`, both from **System → Update**.
+
+## Auto-tuner (NerdQX)
+
+Settings → Auto-tuner tunes clocks and core voltage on the running miner. The four BM1370s share one core-voltage rail, so voltage is board-wide; clocks are per chip (a shared base clock plus a trim of −50 to +25 MHz per chip, in 6.25 MHz steps).
+
+- **Max hashrate** climbs the base clock until the fan cap, chip limit, power cap or regulator current stops it, adding voltage only when chips need it. A single weak chip is trimmed down instead of raising the rail for all four; at the top of the range, chips with margin may run ahead of the base.
+- **Efficiency** runs the base clock at the top of the range (lower if a limit says so) and walks the voltage down to the lowest value that keeps every chip stable. One weak chip may give up to 12.5 MHz instead of holding the whole rail higher.
+
+It makes one change at a time: 60 s to settle, then 2 minutes of measurement. Each chip is judged by its hardware-error share (ASIC register 0x4C) and by its valid hashrate against what its own clock should give. Voltage goes up before any clock, and comes down only after the clocks. A point that holds for three windows is saved to NVS, and a reboot resumes from it. If the board loses more than 15% of its hashrate, the tuner goes back to the last proven point and pauses for 30 minutes. A second loss within 2 hours turns the tuner off and restores the manual settings. The fan PID and the overheat shutdown keep working unchanged.
+
+Status and the last 24 decisions: Settings → Auto-tuner, or `GET /api/v2/tuner`.
+
+## Building after 1.1.1's certificate change
+
+1.1.1 pins a CA bundle (`certificates/`, see its README) because ESP-IDF's built-in list trusts roots involved in the eMudhra key compromise. CMake now refuses to configure with an old `sdkconfig`. Once, back it up and let it regenerate:
 
 ```bash
-export SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.coredump"
+mv sdkconfig sdkconfig.old
+export BOARD=NERDQX
 idf.py set-target esp32s3
 idf.py build
 ```
 
-Run `unset SDKCONFIG_DEFAULTS` and `idf.py set-target esp32s3` again to return to a normal build.
-
-When enabled, firmware panic core dumps are stored in the existing 64K `coredump` flash partition. The dump uses ESP-IDF's ELF format and includes task registers and stacks, but not a full DRAM/heap capture. Keep the ELF from the exact firmware build that produced the dump.
-
-On coredump-enabled builds the System status page shows a download button (hidden otherwise, driven by the `coreDumpDownload` capability from `/api/v2/identify`) for the last valid dump without erasing it. The download is deliberately user-initiated and uses the normal OTP/session protection when OTP is enabled. The filename includes the board, firmware version, and the crashing application's ELF SHA-256 from the dump itself to identify the matching build, even if firmware has since been updated. Decode the downloaded raw file with the exact matching board ELF (inside the Docker shell):
-
-```bash
-esp-coredump --chip esp32s3 info_corefile --core coredump_<board>_<version>_<elf-sha256>_<timestamp>.bin --core-format raw esp-miner-<board>.elf
-```
-
-From the matching local build directory, ESP-IDF can retrieve and decode the dump directly:
-
-```bash
-idf.py -p <PORT> coredump-info
-```
-
-To retain the raw partition before decoding it with a downloaded release ELF:
-
-```bash
-parttool.py --port <PORT> read_partition --partition-name coredump --output coredump.bin
-esp-coredump --chip esp32s3 info_corefile --core coredump.bin --core-format raw esp-miner-<board>.elf
-```
-
-Use a development device to validate the path. There is no production crash endpoint. For a temporary local test, add `ESP_ERROR_CHECK(ESP_FAIL);` in `app_main()` after normal startup tasks have been created, save that build's ELF, build and flash it, then remove the line. A successful decode identifies the crashed task, program counter, and backtrace.
-
-Five task snapshots is the intended conservative limit for this partition. The ESP-IDF 5.3 revision currently used by CI defines this setting but does not enforce it in the core-dump writer, so a dump taken with many heavily used task stacks can still exceed 64K. Full-load validation is required when the toolchain changes.
-
-Core dumps can contain credentials and other sensitive values present in task RAM. They are not uploaded automatically; do not casually share or attach a raw dump without reviewing how it will be handled.
-
-## Grafana monitoring
-
-<img src="https://github.com/user-attachments/assets/3c485428-5e48-4761-9717-bd88579a747d" width="600px">
-
-The firmware supports InfluxDB, and the repository provides an installation with a Grafana dashboard that can be started with a few bash commands: [monitoring/](monitoring/)
-
-## API
-
-The REST API of the web UI is documented in [docs/API.md](docs/API.md).
+`python3 tools/test_ca_bundle.py` checks the bundle offline; `python tools/test_ca_bundle.py --build-dir build` (with the ESP-IDF environment sourced) checks the copy embedded in `esp-miner.bin`.

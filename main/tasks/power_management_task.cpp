@@ -11,8 +11,8 @@
 
 #include "boards/board.h"
 #include "fan_controller.h"
+#include "tuner/auto_tuner.h"
 #include "global_state.h"
-#include "influx_task.h"
 #include "nvs_config.h"
 #include "serial.h"
 
@@ -67,41 +67,75 @@ uint16_t PowerManagementTask::getFanRPM(int channel)
 
 void PowerManagementTask::checkCoreVoltageChanged()
 {
-    static uint16_t last_core_voltage = 0;
-
     uint16_t core_voltage = m_board->getAsicVoltageMillis();
 
-    if (core_voltage != last_core_voltage) {
+    if (core_voltage != m_lastCoreVoltage) {
         ESP_LOGI(TAG, "setting new vcore voltage to %umV", core_voltage);
         m_board->setVoltage((float) core_voltage / 1000.0);
-        last_core_voltage = core_voltage;
+        m_lastCoreVoltage = core_voltage;
     }
 }
 
 void PowerManagementTask::checkAsicFrequencyChanged()
 {
-    static uint16_t last_asic_frequency = 0;
-
     uint16_t asic_frequency = m_board->getAsicFrequency();
 
-    if (asic_frequency != last_asic_frequency) {
+    if (asic_frequency != m_lastAsicFrequency) {
         ESP_LOGI(TAG, "setting new asic frequency to %uMHz", asic_frequency);
         if (!m_board->setAsicFrequency((float) asic_frequency)) {
             ESP_LOGE(TAG, "pll setting not found for %uMHz", asic_frequency);
         }
-        last_asic_frequency = asic_frequency;
+        m_lastAsicFrequency = asic_frequency;
     }
+}
+
+// Version rolling: each chip steps the rolled version field (16 bits, 65536 values) at this rate.
+// Two rules:
+//  - wrap-around (65536 / f) must stay well above the job interval, or a chip repeats versions inside
+//    one job (duplicate work): f <= 65536 / (2 * job interval)
+//  - a faster clock gets through more hashes per version; to keep the work per version where the saved
+//    setting has it, f scales with the chip's clock relative to the board's default clock
+uint32_t PowerManagementTask::vrFrequencyFor(float clockMhz)
+{
+    uint32_t base = m_board->getVrFrequency();
+    if (base == 0) return 0;
+    float f = (float) base;
+    const float ref = (float) m_board->getDefaultAsicFrequency();
+    if (Config::getTunerU16(NVS_CONFIG_VR_AUTO, 1) && ref > 0 && clockMhz > 0) {
+        f = (float) base * clockMhz / ref;
+    }
+    const int jobMs = m_board->getAsicJobIntervalMs() > 0 ? m_board->getAsicJobIntervalMs() : 500;
+    const float cap = 65536.0f / (2.0f * (float) jobMs / 1000.0f);
+    if (f > cap) f = cap;
+    if (f < 1000.0f) f = 1000.0f;
+    return (uint32_t) lroundf(f);
 }
 
 void PowerManagementTask::checkVrFrequencyChanged()
 {
-    static uint32_t lastVrFrequency = 0;
-
-    uint32_t vrFrequency = m_board->getVrFrequency();
-    if (vrFrequency != lastVrFrequency) {
-        m_board->setVrFrequency(vrFrequency);
-        ESP_LOGI(TAG, "setting version rolling frequency to %luHz", vrFrequency);
-        lastVrFrequency = vrFrequency;
+    Asic *asic = m_board->getAsics();
+    if (!asic || !m_board->isInitialized()) {
+        return;
+    }
+    const int n = m_board->getAsicCount() < 16 ? m_board->getAsicCount() : 16; // Asic::MAX_CHIPS
+    bool changed = false;
+    for (int i = 0; i < n; i++) {
+        const uint32_t want = vrFrequencyFor(m_board->getChipFrequency(i));
+        const uint32_t have = asic->getChipVrFrequency((uint8_t) i);
+        // rewrite only on a real change (> 0.5%), clock steps are 6.25 MHz
+        if (want && (have == 0 || (want > have ? want - have : have - want) * 200 > have)) {
+            asic->setChipVrFrequency((uint8_t) i, want);
+            changed = true;
+        }
+    }
+    if (changed) {
+        char buf[96];
+        int off = 0;
+        for (int i = 0; i < n && off < (int) sizeof(buf) - 12; i++) {
+            off += snprintf(buf + off, sizeof(buf) - off, "%s%lu", i ? " / " : "", (unsigned long) asic->getChipVrFrequency((uint8_t) i));
+        }
+        ESP_LOGI(TAG, "version rolling per chip: %s Hz (saved %lu Hz at %d MHz)", buf, (unsigned long) m_board->getVrFrequency(),
+                 m_board->getDefaultAsicFrequency());
     }
 }
 
@@ -179,6 +213,12 @@ void PowerManagementTask::readAndPublishPowerTelemetry()
     float pin = m_board->getPin();
     float pout = m_board->getPout();
     float vout = m_board->getVout();
+    // ~10 s EWMA at the 2 s poll; reset on big moves (voltage steps) so it never lags a real change
+    if (vout > 0.1f && m_voutSmoothed > 0.1f && fabsf(vout - m_voutSmoothed) < 0.012f) {
+        m_voutSmoothed += (vout - m_voutSmoothed) * 0.2f;
+    } else {
+        m_voutSmoothed = vout;
+    }
     float iout = m_board->getIout();
 
     m_vrTemp = m_board->getVRTemp();
@@ -187,7 +227,6 @@ void PowerManagementTask::readAndPublishPowerTelemetry()
     ESP_LOGI(TAG, "vin: %.2f, iin: %.2f, pin: %.2f, vout: %.2f, iout: %.2f, pout: %.2f, vr-temp: %.2f, vr-temp-int: %.2f", vin, iin,
              pin, vout, iout, pout, m_vrTemp, m_vrTempInt);
 
-    influx_task_set_pwr(vin, iin, pin, vout, iout, pout);
 
     // currently only implemented for boards with TPS536x7
     uint32_t status = 0;
@@ -215,11 +254,14 @@ void PowerManagementTask::applyAsicSettings()
         return;
     }
 
-    // check if asic voltage changed
-    checkCoreVoltageChanged();
+    // the auto-tuner owns clocks and core voltage while it is enabled
+    if (!AUTO_TUNER.ownsClocks()) {
+        // check if asic voltage changed
+        checkCoreVoltageChanged();
 
-    // check if asic frequency changed
-    checkAsicFrequencyChanged();
+        // check if asic frequency changed
+        checkAsicFrequencyChanged();
+    }
 
     // check if version rolling frequency changed
     checkVrFrequencyChanged();
@@ -296,10 +338,14 @@ void PowerManagementTask::task()
         m_chipTempMax = intChipTempMax ? intChipTempMax : tmp1075Max;
 #endif
 
-        influx_task_set_temperature(m_chipTempMax, m_vrTemp);
 
         // Run fan controller (reads RPM, drives fans, updates overheat flags)
         m_fanController.update(m_chipTempMax, m_vrTemp);
+
+        // auto-tuner: fresh temperatures, power and fan duty are in now
+        if (!m_shutdown && m_board->isInitialized()) {
+            AUTO_TUNER.tick();
+        }
 
         // Shutdown if any fan channel reports overheat
         if (m_fanController.isOverheated(0) || m_fanController.isOverheated(1)) {
@@ -316,8 +362,6 @@ void PowerManagementTask::task()
             ESP_LOGE(TAG, "System overheated (chip=%.1f°C/thresh=%d°C vr=%.2f°C/thresh=%d°C) - Shutting down asic voltage",
                      m_chipTempMax, m_fanController.getOverheatTemp(0), m_vrTemp, m_fanController.getOverheatTemp(1));
         }
-        influx_set_fan(m_fanController.getSpeedPerc(0), (float) m_fanController.getRPM(0), m_fanController.getSpeedPerc(1),
-                       (float) m_fanController.getRPM(1));
         unlock();
 #ifdef MEASURE_LOOP_TIME
         // checks if loop takes too much time

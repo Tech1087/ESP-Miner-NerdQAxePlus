@@ -208,6 +208,26 @@ void StratumManagerDualPool::checkForBestDiff(int pool, double diff, uint32_t nb
     StratumManager::checkForBestDiff(pool, diff, nbits);
 }
 
+void StratumManagerDualPool::getPoolSnapshot(int i, PoolSnapshot &o)
+{
+    i &= 1;
+    // copies the host under the manager lock (the string is freed when settings reload)
+    getPoolHost(i, o.host, sizeof(o.host));
+    const int port = getPoolPort(i);
+    const int split = getActivePoolBalance(i);
+    PThreadGuard lock(m_mutex);
+    o.connected = m_stratumTasks[i] ? m_stratumTasks[i]->m_isConnected : false;
+    o.port = port;
+    o.split = split;
+    o.diff = m_poolDifficulty[i];
+    o.accepted = m_accepted[i];
+    o.rejected = m_rejected[i];
+    o.pingMs = m_pingTasks[i] ? (float) m_pingTasks[i]->get_last_ping_rtt() : 0.0f;
+    const float loss = m_pingTasks[i] ? (float) m_pingTasks[i]->get_recent_ping_loss() : 0.0f;
+    o.pingLossPct = loss <= 1.0f ? loss * 100.0f : loss; // same scaling the web UI applies
+    o.best = (double) m_bestSessionDiff[i];
+}
+
 void StratumManagerDualPool::getManagerInfoJson(JsonObject &obj, bool verbose)
 {
     PThreadGuard lock(m_mutex);
@@ -233,9 +253,13 @@ void StratumManagerDualPool::getManagerInfoJson(JsonObject &obj, bool verbose)
         // response stays small and shape-compatible with external clients
         if (verbose) {
             pool["active"] = true; // dual pool mode: both pools mine
+            // effective split right now (100/0 while the other pool is down) and the hashrate it gets
+            pool["split"] = getActivePoolBalance(i);
+            pool["hashRate"] = getActivePoolHashrate(i); // GH/s
             pool["verifyBlocked"] = getVerifyBlockedReason(i) ? getVerifyBlockedReason(i) : "";
             pool["activeProtocol"] = m_stratumConfig[i] ? (int)m_stratumConfig[i]->getProtocol() : 0;
             pool["encrypted"] = m_stratumConfig[i] ? (m_stratumConfig[i]->isSV2() || m_stratumConfig[i]->isTLS()) : false;
+            gbtStatusJson(i, pool);
         }
     }
 }

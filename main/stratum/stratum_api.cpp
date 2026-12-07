@@ -445,9 +445,8 @@ void StratumApi::freeMiningNotify(mining_notify *params)
 //--------------------------------------------------------------------
 bool StratumApi::send(StratumTransport *transport, const char *message)
 {
-    debugTx(message);
-
     if (!transport->isConnected()) {
+        debugTx(message);
         ESP_LOGI(TAG, "Socket not connected. Cannot send message.");
         return false;
     }
@@ -470,8 +469,11 @@ bool StratumApi::send(StratumTransport *transport, const char *message)
         }
 
         ESP_LOGE(TAG, "Error writing to socket: %s", strerror(errno));
+        debugTx(message);
         return false;
     }
+    // log after sending so the log line never sits in front of a share on the wire
+    debugTx(message);
     return true;
 }
 
@@ -527,8 +529,9 @@ bool StratumApi::authenticate(StratumTransport *transport, const char *username,
 // submitShare()
 //--------------------------------------------------------------------
 bool StratumApi::submitShare(StratumTransport *transport, const char *username, const char *jobid, const char *extranonce_2, uint32_t ntime,
-                             uint32_t nonce, uint32_t version)
+                             uint32_t nonce, uint32_t version, int *outId)
 {
+    if (outId) *outId = m_send_uid; // the id this submit goes out with; the pool echoes it in its result
     snprintf(m_requestBuffer, BUFFER_SIZE,
              "{\"id\": %d, \"method\": \"mining.submit\", \"params\": [\"%s\", \"%s\", \"%s\", \"%08lx\", \"%08lx\", \"%08lx\"]}\n",
              m_send_uid++, username, jobid, extranonce_2, ntime, nonce, version);

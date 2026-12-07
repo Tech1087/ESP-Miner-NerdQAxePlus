@@ -81,6 +81,19 @@ class StratumManagerDualPool : public StratumManager {
     float getActivePoolHashrate(int pool);
     int getActivePoolBalance(int pool);
 
+    // one pool's live numbers for the LCD (dual-pool page)
+    struct PoolSnapshot {
+        bool connected = false;
+        char host[48] = "";
+        int port = 0;
+        int split = 0;
+        uint32_t diff = 0;
+        uint64_t accepted = 0, rejected = 0;
+        float pingMs = 0, pingLossPct = 0;
+        double best = 0;
+    };
+    void getPoolSnapshot(int pool, PoolSnapshot &out);
+
     // aggregated
     virtual uint64_t getSharesAccepted() {
         return m_accepted[0] + m_accepted[1];

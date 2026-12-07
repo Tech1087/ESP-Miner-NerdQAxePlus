@@ -9,6 +9,7 @@
 #include "button.h"
 #include "ui_ipc.h"
 #include "stratum/stratum_manager.h"
+#include "console_data.h"
 
 /* INCLUDES ------------------------------------------------------------------*/
 
@@ -55,16 +56,6 @@
 #define LCD_PSRAM_TRANS_ALIGN 64 // Alignment for PSRAM transfers
 #define LCD_SRAM_TRANS_ALIGN 4   // Alignment for SRAM transfers
 
-// Display screen states
-#define STATE_ONINIT 0    // Initial screen state
-#define STATE_SPLASH1 1   // First splash screen
-#define STATE_INIT_OK 2   // Initialization complete
-#define SCREEN_PORTAL 3   // Portal screen
-#define SCREEN_MINING 4   // Mining screen
-#define SCREEN_BTCPRICE 5 // BTC price screen
-#define SCREEN_SETTINGS 6 // Settings screen
-#define SCREEN_LOG 7      // Log screen
-#define SCREEN_GLBSTATS 8 // Global Mining stats screen
 
 /* CLASS DECLARATION -----------------------------------------------------*/
 class System;
@@ -72,16 +63,17 @@ class System;
 class DisplayDriver {
   public:
     // display state machine
+    // Mining..Chain are the console pages in button-1 order (Mining = dashboard)
     enum class UiState : uint8_t {
         Splash1,
         Splash2,
         Wait,
         Portal,
         Mining,
-        SettingsScreen,
-        BTCScreen,
-        GlobalStats,
-        ShowQR,
+        Asics,
+        Pool,
+        Power,
+        Chain,
         Identify,
         PowerOff,
         NOP
@@ -112,8 +104,16 @@ class DisplayDriver {
     bool m_countdownActive = false;       // Flag for countdown timer activity
     int64_t m_countdownStartTime = 0;     // Start time for the countdown
 
-    unsigned int m_btcPrice; // Current Bitcoin price
-    uint32_t m_blockHeight; // Current Bitcoin price
+    // network label from the system task (IP, or "CAN ID: n" on CAN slaves)
+    char m_ipText[24] = "";
+    bool m_eth = false;
+    bool m_can = false;
+
+    // cached settings shown on the pool page
+    char m_hostname[33] = "";
+    char m_worker[2][40] = {"", ""};
+
+    ConsoleData m_data; // filled outside the LVGL lock, then drawn
 
     // Shutdown countdown state
     bool m_shutdownCountdownActive;
@@ -131,7 +131,6 @@ class DisplayDriver {
     // Enables or disables animations for LVGL
     void enableLvglAnimations(bool enable);
 
-    void updateBTCprice(void);
 
     // Display-related functions
     bool displayTurnOff();         // Turn off the display
@@ -145,10 +144,7 @@ class DisplayDriver {
     void buttonsInit();                    // Initialize GPIO buttons
 
 
-    // Screen switching logic
-    void changeScreen(uint64_t now);   // Change between screens
-    void updateBtcPrice();             // Update Bitcoin price on the screen
-    void updateGlobalMiningStats();    // Update Global mining stats
+    void gatherConsoleData(ConsoleData &d, int pool); // read the firmware state for the LCD
 
     // LVGL task handling
     void mainCreatSysteTasks();                    // Creates system tasks for LVGL
@@ -164,9 +160,6 @@ class DisplayDriver {
     // Display initialization
     lv_obj_t *initTDisplayS3(); // Initialize the TDisplay S3
 
-    void updateHashrate(System *module, StratumManager *manager, float power, int pool);               // Update the hashrate display
-    void updateShares(StratumManager *manager, int pool);                              // Update the shares information on the display
-    void updateTime(System *module);                                // Update the time display
     void lvglAnimations(bool enable);                               // Enable or disable LVGL animations
 
     void hideFoundBlockOverlay();

@@ -57,7 +57,9 @@ static void reset_lwip_stats()
 
 void log_wifi_health()
 {
-    ESP_LOGI(TAG, "------ WiFi / lwIP Health ------");
+    // counters are reset after every report, so each block is a 5-minute delta
+    // (lwIP STAT_COUNTER is u16 and wrapped silently when left cumulative)
+    ESP_LOGI(TAG, "------ WiFi / lwIP Health (last 5 min) ------");
 
 #if IP_STATS
     log_stats_proto("IP", lwip_stats.ip);
@@ -90,10 +92,15 @@ void log_wifi_health()
     // Optional: RSSI und SSID anzeigen
     wifi_ap_record_t ap_info;
     if (esp_wifi_sta_get_ap_info(&ap_info) == ESP_OK) {
-        ESP_LOGI(TAG, "RSSI: %d dBm, SSID: %s, Channel: %d",
+        wifi_bandwidth_t bw = WIFI_BW_HT20;
+        esp_wifi_get_bandwidth(WIFI_IF_STA, &bw);
+        ESP_LOGI(TAG, "RSSI: %d dBm, SSID: %s, Channel: %d%s, BW: %s, PHY: %s%s%s",
                  ap_info.rssi,
                  reinterpret_cast<const char*>(ap_info.ssid),
-                 ap_info.primary);
+                 ap_info.primary,
+                 ap_info.second == WIFI_SECOND_CHAN_ABOVE ? "+" : (ap_info.second == WIFI_SECOND_CHAN_BELOW ? "-" : ""),
+                 bw == WIFI_BW_HT40 ? "HT40" : "HT20",
+                 ap_info.phy_11b ? "b" : "", ap_info.phy_11g ? "g" : "", ap_info.phy_11n ? "n" : "");
     } else {
         ESP_LOGW(TAG, "WiFi not connected (RSSI/SSID unavailable)");
     }
@@ -116,6 +123,7 @@ void wifi_monitor_task(void* arg)
             vTaskSuspend(NULL);
         }
         log_wifi_health();
+        reset_lwip_stats();
         vTaskDelay(pdMS_TO_TICKS(300000));  // every 5 minutes
     }
 }

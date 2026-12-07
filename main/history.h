@@ -26,6 +26,7 @@ class NonceDistribution {
     void init(int numAsics);
     void addShare(int asicNr);
     void toLog();
+    uint32_t get(int asicNr) const;
 };
 
 // --- HistoryAvg: robust, time-windowed, with "ramping" display average ---
@@ -42,6 +43,7 @@ class HistoryAvg {
     double m_avgGhDisplay = 0.0;      // "ramping" average for UI (GH/s)
     uint64_t m_timestamp = 0;         // timestamp of the newest sample in the window
     bool m_preliminary = true;        // duration < timespan
+    uint64_t m_coveredMs = 0;         // time actually covered by the samples in the window
 
     History *m_history = nullptr;
 
@@ -59,6 +61,7 @@ class HistoryAvg {
 
     uint64_t getTimestamp() const { return m_timestamp; }
     bool isPreliminary() const { return m_preliminary; }
+    uint64_t getCoveredMs() const { return m_coveredMs; }
 };
 
 
@@ -89,6 +92,7 @@ class History {
     bool isAvailable();
     void getTimestamps(uint64_t *first, uint64_t *last, int *num_samples);
     void pushShare(int asic_nr);
+    uint32_t getAsicShares(int asic_nr);
     void push(float rateGh, float vregTemp, float asicTemp, uint64_t timestamp);
 
     void lock();
@@ -106,6 +110,8 @@ class History {
     double getCurrentHashrate10m();
     double getCurrentHashrate1h();
     double getCurrentHashrate1d();
+    // true (unramped) average of window 0..3 = 1m/10m/1h/1d, with the time it covers so far
+    void getWindow(int window, double &gh, uint32_t &coveredSec, bool &full);
     uint32_t getRateSample(int index);
     int searchNearestTimestamp(int64_t timestamp);
 

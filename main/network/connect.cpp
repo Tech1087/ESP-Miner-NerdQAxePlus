@@ -300,6 +300,15 @@ esp_netif_t *wifi_init(const char *wifi_ssid, const char *wifi_pass, const char 
         s_netif_sta = wifi_init_sta(wifi_ssid, wifi_pass);
     }
 
+    // Stratum needs < 1 kB/s. HT20 gives up peak throughput we never use in exchange
+    // for more robust links on a crowded 2.4 GHz band: a 20 MHz channel overlaps
+    // fewer neighbours and gets ~3 dB more SNR per subcarrier than HT40, which means
+    // fewer retries and less latency jitter.
+    esp_err_t bw_err = esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20);
+    if (bw_err != ESP_OK) {
+        ESP_LOGW(TAG, "esp_wifi_set_bandwidth(HT20) failed: %s", esp_err_to_name(bw_err));
+    }
+
     esp_err_t err = esp_wifi_start();
     if (err != ESP_OK && err != ESP_ERR_WIFI_CONN) {
         ESP_ERROR_CHECK(err);

@@ -105,6 +105,13 @@ protected:
     void send6(uint8_t header, uint8_t b0, uint8_t b1, uint8_t b2, uint8_t b3, uint8_t b4, uint8_t b5);
     int count_asics();
     bool sendHashFrequency(float target_freq);
+    // PLL0 register payload for a frequency; buf[0] is the chip address (0 for broadcast)
+    bool buildPllPayload(float target_freq, uint8_t buf[6], float *actual, float *err);
+    bool sendChipHashFrequency(uint8_t idx, float target_freq);
+
+    static constexpr int MAX_CHIPS = 16;
+    float m_chipFreq[MAX_CHIPS] = {};  // last frequency written to each chip (MHz), 0 = unknown
+    uint32_t m_chipVr[MAX_CHIPS] = {};  // last version-rolling frequency written to each chip (Hz), 0 = unknown
     void setVrFreqReg(uint32_t value);
     bool doFrequencyTransition(float target_frequency);
     void setChipAddress(uint8_t chipAddr);
@@ -133,6 +140,17 @@ public:
     bool processWork(task_result *result);
     void setJobDifficultyMask(int difficulty);
     bool setAsicFrequency(float frequency);
+    // Per-chip clock (BM13xx PLL0 written with an addressed WRITE_SINGLE). Ramps in 6.25 MHz steps
+    // from the chip's current clock. A later setAsicFrequency() broadcast overrides every chip.
+    bool setChipFrequency(uint8_t idx, float frequency);
+    // version-rolling frequency (register 0x10) for one chip, addressed write
+    void setChipVrFrequency(uint8_t idx, uint32_t freq_hz);
+    uint32_t getChipVrFrequency(uint8_t idx) const { return idx < MAX_CHIPS ? m_chipVr[idx] : 0; }
+    // after per-chip ramps left every chip on one clock: the next broadcast ramp starts from there
+    void syncBroadcastFrequency(float f) { m_current_frequency = f; }
+    float getChipFrequency(uint8_t idx) const {
+        return (idx < MAX_CHIPS && m_chipFreq[idx] > 0.0f) ? m_chipFreq[idx] : m_current_frequency;
+    }
     virtual void requestChipTemp();
     virtual void resetCounter(uint8_t reg);
     virtual void readCounter(uint8_t reg);

@@ -1,0 +1,8 @@
+# Optional overlay: octal PSRAM at 80 MHz (default tree runs it at 40 MHz).
+# Task stacks, lwIP/WiFi buffers and JSON docs live in PSRAM, so this speeds up
+# most of the firmware. It depends on board signal integrity: validate on a unit
+# with USB access first (no app rollback is configured, a bad image needs a reflash).
+#   idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.psram80" build
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_SPEED=80
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y

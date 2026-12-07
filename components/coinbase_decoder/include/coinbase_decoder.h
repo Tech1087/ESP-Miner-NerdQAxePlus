@@ -34,6 +34,34 @@ extern "C" {
 #define BIP110_SIGNAL_BIT 4
 #define BIP110_SIGNAL_EXPIRY_BLOCK 965664
 
+/* Commitments found in the coinbase besides the payouts.
+ *
+ * AuxPoW (Namecoin-style merged mining, also used by Syscoin, Elastos, Fractal and others):
+ *   magic fa be 6d 6d, 32-byte aux merkle root, 4-byte merkle size, 4-byte merkle nonce,
+ *   normally in the coinbase scriptSig. The merkle root only commits to the aux block hashes,
+ *   so the chains themselves cannot be named from the coinbase; the merkle size gives the
+ *   number of aux-chain slots.
+ * OP_RETURN outputs are classified by their data prefix. */
+#define CB_MAX_COMMITMENTS 6
+#define CB_AUXPOW_MAGIC "\xfa\xbe\x6d\x6d"
+
+typedef enum {
+    CB_COMMIT_WITNESS = 1, /* BIP141 witness commitment (aa21a9ed) - every segwit block has one */
+    CB_COMMIT_AUXPOW  = 2, /* AuxPoW merged-mining commitment carried in an OP_RETURN */
+    CB_COMMIT_RSK     = 3, /* "RSKBLOCK:" + 32-byte hash - Rootstock merged mining */
+    CB_COMMIT_CORE    = 4, /* "CORE" - Core DAO delegation */
+    CB_COMMIT_OTHER   = 5, /* anything else */
+} cb_commit_type_t;
+
+typedef struct {
+    uint8_t type;      /* cb_commit_type_t */
+    uint8_t data_len;  /* bytes of pushed data */
+    char tag[17];      /* printable prefix of the data, e.g. "RSKBLOCK:" */
+    char hex[41];      /* first 20 data bytes as hex */
+} cb_commitment_t;
+
+typedef enum { CB_AUXPOW_NONE = 0, CB_AUXPOW_SCRIPTSIG = 1, CB_AUXPOW_OUTPUT = 2 } cb_auxpow_where_t;
+
 /**
  * Result of processing a mining notification's coinbase data.
  */
@@ -45,6 +73,15 @@ typedef struct {
     uint64_t user_value_satoshis;
     bool bip54_signaling;
     bool bip110_signaling;
+
+    /* merged mining / extra commitments */
+    uint8_t auxpow_where;          /* cb_auxpow_where_t */
+    uint32_t auxpow_merkle_size;   /* aux-chain slots; 0 if the fields after the magic were cut off */
+    uint32_t auxpow_merkle_nonce;
+    uint8_t num_outputs;
+    uint8_t num_payouts;           /* outputs carrying value */
+    uint8_t num_commitments;
+    cb_commitment_t commitments[CB_MAX_COMMITMENTS];
 } coinbase_result_t;
 
 /**

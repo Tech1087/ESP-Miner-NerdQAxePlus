@@ -1,3 +1,4 @@
+#include "share_metrics.h"
 #include <limits.h>
 #include <pthread.h>
 #include <string.h>
@@ -349,6 +350,7 @@ void create_jobs_task(void *pvParameters)
 
         bm_job *next_job = nullptr;
         int active_pool = 0;
+        bool newWork = false;
         const char *active_pool_str = "";
 
         if (!STRATUM_MANAGER) {
@@ -371,6 +373,7 @@ void create_jobs_task(void *pvParameters)
 
             if (mi->isNewWork(last_ntime[active_pool])) {
                 ESP_LOGI(TAG, "(%s) New Work Received %s", active_pool_str, mi->getJobId());
+                newWork = true;
             }
 
             uint32_t asic_diff = STRATUM_MANAGER->selectAsicDiff(active_pool, mi->getActiveDifficulty());
@@ -392,6 +395,9 @@ void create_jobs_task(void *pvParameters)
         last_submit_time = current_time;
 
         int asic_job_id = asics->sendWork(extranonce_2, next_job);
+        if (newWork) {
+            SHARE_METRICS.jobSent(active_pool);
+        }
 
         ESP_LOGD(TAG, "(%s) Sent Job (%d): %02X", active_pool_str, active_pool, asic_job_id);
 

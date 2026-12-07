@@ -22,7 +22,6 @@
 #include "system.h"
 #include "i2c_master.h"
 #include "nvs_config.h"
-#include "influx_task.h"
 #include "history.h"
 #include "boards/board.h"
 #include "utils.h"

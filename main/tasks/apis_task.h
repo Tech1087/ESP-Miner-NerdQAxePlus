@@ -27,6 +27,11 @@ private:
     uint32_t m_hourFee;
     uint32_t m_halfHourFee;
     uint32_t m_fastestFee;
+    int64_t m_lastUpdateUs = 0;   // esp_timer time of the last successful fetch (any item)
+    int64_t m_okUs[4] = {0, 0, 0, 0}; // per item (price, tip height, hashrate+difficulty, fees): last success
+    esp_http_client_handle_t m_client = nullptr; // one keep-alive connection per fetch cycle
+    double m_netHashHs = 0.0;     // H/s, unrounded (m_netHash is EH/s for the LCD)
+    double m_netDiffRaw = 0.0;    // unrounded (m_netDifficulty is T for the LCD)
 
     char m_responseBuffer[BUFFER_SIZE]; // Buffer to store response
     int m_responseLength;               // Length of the HTTP response
@@ -40,6 +45,7 @@ private:
     static esp_err_t http_event_handler(esp_http_client_event_t *evt);
 
     bool fetchData(const char* apiUrl, ApiType type);
+    esp_http_client_handle_t newClient(const char* url);
     void fetchAll();
 
     // Parses Json Bitcoin price via HTTP request
@@ -74,6 +80,11 @@ public:
     uint32_t getLowestFee();
     uint32_t getMidFee();
     uint32_t getFastestFee();
+    int64_t getLastUpdateUs() { return m_lastUpdateUs; }
+    int64_t getTipUpdateUs() { return m_okUs[1]; }   // last time the tip height actually arrived
+    int64_t getDiffUpdateUs() { return m_okUs[2]; }  // last time network difficulty actually arrived
+    double getNetHashHs() { return m_netHashHs; }
+    double getNetDifficultyRaw() { return m_netDiffRaw; }
 };
 
 

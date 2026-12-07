@@ -9,6 +9,7 @@
 
 #include "coinbase_decoder.h"
 #include "stratum_task.h"
+#include "stratum_task_gbt.h"
 #include "../tasks/ping_task.h"
 
 #define DIFF_STRING_SIZE 12
@@ -17,11 +18,14 @@
  * @brief StratumManager handles pool selection, connection management, and failover.
  */
 class StratumTaskV2;
+class StratumTaskGbt;
+namespace gbt { class Work; }
 
 class StratumManager {
     friend StratumTaskBase;
     friend StratumTaskV1;
     friend StratumTaskV2;
+    friend StratumTaskGbt;
     friend PingTask;
   public:
     enum Selected
@@ -45,6 +49,7 @@ class StratumManager {
     PoolMode m_poolmode;                                 // default FAILOVER
     uint64_t m_lastSubmitResponseTimestamp = 0;              ///< Timestamp of last submitted share response
 
+    bool m_taskIsGbt[2]{};                                  ///< task created as Bitcoin Core (fixed until restart)
     StratumTaskBase *m_stratumTasks[2]{};                    ///< Primary and secondary Stratum tasks
     PingTask *m_pingTasks[2]{};
     StratumConfig *m_stratumConfig[2]{};
@@ -63,6 +68,10 @@ class StratumManager {
     char *m_extranonce1[2]{};
     int m_extranonce2_len[2]{};
     coinbase_result_t m_coinbaseResult[2]{};
+    char m_mergedSummary[2][96]{};   ///< last logged merged-mining summary per pool
+    bool m_coinbaseSeen[2]{};
+    void noteMergedMining(int pool, const coinbase_result_t &result);
+    void recordFoundBlock(int pool, double diff, double networkDiff);
     bool m_verificationOk[2]{};
     uint32_t m_verificationFailCount[2]{};
     uint32_t m_verificationCheckCount[2]{};
@@ -125,6 +134,38 @@ class StratumManager {
         PThreadGuard lock(m_mutex);
         m_foundBlocks = 0;
     }
+    // Is the pool's work for Bitcoin mainnet? Compares each job's coinbase height and nBits
+    // difficulty with Bitcoin's tip from the mempool fetcher (refreshed every 60 s).
+    enum ChainStatus : uint8_t { CHAIN_UNKNOWN = 0, CHAIN_MATCH = 1, CHAIN_PLAUSIBLE = 2, CHAIN_MISMATCH = 3 };
+    struct ChainCheck {
+        uint8_t status = CHAIN_UNKNOWN;
+        int32_t heightDelta = 0;    // job height - (tip + 1)
+        uint32_t jobHeight = 0;
+        uint32_t tip = 0;           // 0 if no fresh tip
+        double jobDiff = 0.0;
+        double btcDiff = 0.0;       // 0 if no fresh value
+        char reason[96] = {};
+    };
+    static constexpr double BTC_MAINNET_MIN_DIFF = 1e13; // mainnet ~1.4e14; BCH/BSV/testnets sit far below
+    static constexpr int32_t CHAIN_HEIGHT_SLACK = 3;     // blocks can come in bursts; widened as the tip ages
+    static constexpr int64_t CHAIN_TIP_MAX_AGE_S = 300;  // older tip: skip the height test (difficulty tests remain)
+    static constexpr int64_t CHAIN_DIFF_MAX_AGE_S = 6 * 3600; // difficulty only changes every 2016 blocks
+    static void evaluateChain(uint32_t jobHeight, double jobDiff, uint32_t tip, double btcDiff, ChainCheck &out, uint32_t tipAgeSec = 0);
+    ChainCheck getChainCheck(int pool) {
+        PThreadGuard lock(m_mutex);
+        return m_chain[pool & 1];
+    }
+
+  protected:
+    ChainCheck m_chain[2]{};
+    void checkChain(int pool, const coinbase_result_t &result);
+
+  public:
+
+    // Clears the lifetime found-block counter and its record.
+    void resetFoundBlocks();
+    // "AuxPoW (8 aux slots) + RSK" style summary of a coinbase's extra commitments; "" if none.
+    static void mergedMiningSummary(const coinbase_result_t &r, char *out, size_t len);
 
     // Reset the persisted all-time stats (best difficulty, found blocks)
     void resetAllTimeStats();
@@ -138,6 +179,13 @@ class StratumManager {
                      const uint32_t version_rolled, const uint32_t version_base);
 
     void checkForFoundBlock(int pool, double diff, uint32_t nbits);
+
+    // Bitcoin Core (getblocktemplate): a template as a mining.notify for the job pipeline
+    void gbtJob(int pool, const gbt::Work &work, uint32_t jobId, bool clean, double networkDiff);
+    // the node, template and block status of a Bitcoin Core pool (dashboard)
+    void gbtStatusJson(int pool, JsonObject &obj);
+    // Bitcoin Core pool status (false: this pool is not mining from a node)
+    bool getGbtStatus(int pool, StratumTaskGbt::Status &out);
 
     bool isAnyConnected();
     int getNumConnectedPools();
@@ -212,6 +260,8 @@ class StratumManager {
 
     void setCoinbaseResult(int pool, const coinbase_result_t &result) {
         PThreadGuard lock(m_mutex);
+        noteMergedMining(pool & 1, result);
+        checkChain(pool & 1, result);
         m_coinbaseResult[pool & 1] = result;
         runVerification(pool & 1);
     }

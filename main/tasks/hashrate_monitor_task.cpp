@@ -2,6 +2,9 @@
 #include "hashrate_monitor_task.h"
 #include "boards/board.h"
 #include "esp_log.h"
+#include <math.h>
+#include "history.h"
+#include "macros.h"
 #include "mining.h"
 #include "utils.h"
 
@@ -30,11 +33,16 @@ bool HashrateMonitor::start(Board *board, Asic *asic)
     m_prevResponse = new int64_t[m_asicCount]();
     m_prevCounter = new uint32_t[m_asicCount]();
 
+    m_window = new float[m_asicCount * WINDOW]();
+    m_wnorm = new float[m_asicCount * WINDOW]();
+    m_fsec = new double[m_asicCount]();
+    m_health = new ChipHealth[m_asicCount]();
     m_chipErrorRate = new float[m_asicCount]();
     m_prevErrorResponse = new int64_t[m_asicCount]();
     m_prevErrorCounter = new uint32_t[m_asicCount]();
 
-    xTaskCreatePSRAM(&HashrateMonitor::taskWrapper, "hr_monitor", 4096, (void *) this, 10, NULL);
+
+    xTaskCreatePSRAM(&HashrateMonitor::taskWrapper, "hr_monitor", 6144, (void *) this, 10, NULL);
     ESP_LOGI(HR_TAG, "started (period=%lums)", m_period_ms);
     return true;
 }
@@ -99,6 +107,112 @@ void HashrateMonitor::publishTotalIfComplete()
     m_hashrate = m_median.update(getTotalChipHashrate());
 
     ESP_LOGI(HR_TAG, "chip hashrates: %s (total: %.3fGH/s)", m_logBuffer, m_hashrate);
+
+    updateHealth();
+}
+
+void HashrateMonitor::updateHealth()
+{
+    if (!m_window || !m_health || m_asicCount <= 0) {
+        return;
+    }
+    const int n = m_asicCount;
+
+    // expected per-chip rate from each chip's own clock (the auto-tuner may trim chips): MHz x small cores / 1000 = GH/s
+    float expected[ShareCap] = {};
+    float freq[ShareCap] = {};
+    const float cores = (m_board && m_board->getAsics()) ? (float) m_board->getAsics()->getSmallCoreCount() : 0.0f;
+    for (int i = 0; i < n && i < ShareCap; i++) {
+        freq[i] = m_board ? m_board->getChipFrequency(i) : 0.0f;
+        expected[i] = freq[i] * cores / 1000.0f;
+    }
+
+    History *history = SYSTEM_MODULE.getHistory();
+    uint32_t shares[ShareCap] = {};
+    uint64_t totalShares = 0;
+    for (int i = 0; i < n && i < ShareCap; i++) {
+        shares[i] = history ? history->getAsicShares(i) : 0;
+        totalShares += shares[i];
+    }
+
+    PThreadGuard g(m_mutex);
+
+    // push this cycle's sample for every chip (a chip whose register reply was missed keeps its last value)
+    double fsum = 0.0;
+    for (int i = 0; i < n; i++) {
+        m_window[i * WINDOW + m_winPos] = m_chipHashrate[i];
+        m_wnorm[i * WINDOW + m_winPos] = (i < ShareCap && expected[i] > 0.0f) ? m_chipHashrate[i] / expected[i] : 0.0f;
+        if (i < ShareCap) m_fsec[i] += (double) freq[i] * (double) m_period_ms / 1000.0;
+        fsum += m_fsec[i];
+    }
+    m_winPos = (m_winPos + 1) % WINDOW;
+    if (m_winFill < WINDOW) m_winFill++;
+
+    float avg[ShareCap] = {}, norm[ShareCap] = {};
+    float normSum = 0.0f;
+    for (int i = 0; i < n && i < ShareCap; i++) {
+        float s = 0.0f, r = 0.0f;
+        for (int k = 0; k < m_winFill; k++) {
+            s += m_window[i * WINDOW + k];
+            r += m_wnorm[i * WINDOW + k];
+        }
+        avg[i] = m_winFill ? s / (float) m_winFill : 0.0f;
+        norm[i] = m_winFill ? r / (float) m_winFill : 0.0f;
+        normSum += norm[i];
+    }
+
+    for (int i = 0; i < n && i < ShareCap; i++) {
+        ChipHealth &hl = m_health[i];
+        hl.avg10m = avg[i];
+        hl.samples = (uint16_t) m_winFill;
+        hl.freq = freq[i];
+        hl.vsExpectedPct = expected[i] > 0.0f ? (norm[i] - 1.0f) * 100.0f : 0.0f;
+
+        // compare against the other chips at equal clocks: each chip's hashrate over what its clock should give
+        float ref = n > 1 ? (normSum - norm[i]) / (float) (n - 1) : 1.0f;
+        hl.vsPeersPct = ref > 0.0f ? (norm[i] / ref - 1.0f) * 100.0f : 0.0f;
+
+        // share split weighted by each chip's clock over time (an even split while all clocks match)
+        const float p = fsum > 0.0 ? (float) (m_fsec[i] / fsum) : (n ? 1.0f / (float) n : 0.0f);
+        const float e = (float) totalShares * p;
+        const float sd = sqrtf((float) totalShares * p * (1.0f - p));
+        hl.shareExpPct = p * 100.0f;
+        hl.sharesZ = (e >= SHARE_MIN_EXPECTED && sd > 0.0f) ? ((float) shares[i] - e) / sd : 0.0f;
+
+        uint8_t hrLevel = 0, shLevel = 0;
+        // ref <= 0: the board is not hashing (no job yet, shutdown) - nothing to compare
+        if (m_winFill >= WINDOW_MIN && ref > 0.0f) {
+            if (hl.vsPeersPct <= HR_CRIT_PCT) hrLevel = 2;
+            else if (hl.vsPeersPct <= HR_WARN_PCT) hrLevel = 1;
+        }
+        if (hl.sharesZ <= SHARE_CRIT_Z) shLevel = 2;
+        else if (hl.sharesZ <= SHARE_WARN_Z) shLevel = 1;
+
+        uint8_t level = hrLevel > shLevel ? hrLevel : shLevel;
+        uint8_t reason = level == 0 ? REASON_NONE : (hrLevel >= shLevel ? REASON_HASHRATE : REASON_SHARES);
+
+        if (level != hl.level) {
+            static const char *names[] = {"ok", "drift", "check"};
+            if (level > hl.level) {
+                ESP_LOGW(HR_TAG, "ASIC %d %s: 10-min hashrate %.1f GH/s (%+.1f%% vs other chips), shares %lu (z %.1f)",
+                         i, names[level], hl.avg10m, hl.vsPeersPct, (unsigned long) shares[i], hl.sharesZ);
+            } else {
+                ESP_LOGI(HR_TAG, "ASIC %d back to %s (%+.1f%% vs other chips, z %.1f)", i, names[level], hl.vsPeersPct, hl.sharesZ);
+            }
+        }
+        hl.level = level;
+        hl.reason = reason;
+    }
+}
+
+bool HashrateMonitor::getChipHealth(int nr, ChipHealth &out)
+{
+    if (!m_health || nr < 0 || nr >= m_asicCount) {
+        return false;
+    }
+    PThreadGuard g(m_mutex);
+    out = m_health[nr];
+    return true;
 }
 
 void HashrateMonitor::taskLoop()

@@ -2,7 +2,6 @@
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_timer.h"
-#include "sdkconfig.h"
 
 #include "dns_server.h"
 
@@ -13,20 +12,20 @@
 #include "http_cors.h"
 #include "http_utils.h"
 #include "http_websocket.h"
-#include "handler_influx.h"
 #include "handler_can_swarm.h"
 #include "v2/handler_v2_dashboard.h"
 #include "v2/handler_v2_settings.h"
 #include "v2/handler_v2_identify.h"
 #include "v2/handler_v2_system.h"
+#include "v2/handler_v2_network.h"
+#include "v2/handler_v2_tuner.h"
 #include "handler_system.h"
 #include "handler_wifi_scan.h"
 #include "handler_ota.h"
 #include "handler_restart.h"
+#include "handler_coredump.h"
 #include "handler_shutdown.h"
 #include "handler_file.h"
-#include "handler_alert.h"
-#include "handler_otp.h"
 #include "macros.h"
 
 #pragma GCC diagnostic error "-Wall"
@@ -179,9 +178,6 @@ esp_err_t start_rest_server(void * pvParameters)
     httpd_register_uri_handler(http_server, &system_asic_get_uri);
 
     /* URI handler for fetching system info */
-    httpd_uri_t influx_info_get_uri = {
-        .uri = "/api/v2/influx", .method = HTTP_GET, .handler = GET_influx_info, .user_ctx = rest_context};
-    httpd_register_uri_handler(http_server, &influx_info_get_uri);
 
     httpd_uri_t can_slaves_get_uri = {
         .uri = "/api/v2/can/nodes", .method = HTTP_GET, .handler = GET_can_nodes, .user_ctx = rest_context};
@@ -214,6 +210,18 @@ esp_err_t start_rest_server(void * pvParameters)
         .uri = "/api/v2/dashboard", .method = HTTP_GET, .handler = GET_V2_dashboard, .user_ctx = rest_context};
     httpd_register_uri_handler(http_server, &v2_dashboard_get_uri);
 
+    httpd_uri_t v2_network_get_uri = {
+        .uri = "/api/v2/network", .method = HTTP_GET, .handler = GET_V2_network, .user_ctx = rest_context};
+    httpd_register_uri_handler(http_server, &v2_network_get_uri);
+
+    httpd_uri_t v2_tuner_get_uri = {
+        .uri = "/api/v2/tuner", .method = HTTP_GET, .handler = GET_V2_tuner, .user_ctx = rest_context};
+    httpd_register_uri_handler(http_server, &v2_tuner_get_uri);
+
+    httpd_uri_t v2_tuner_reset_uri = {
+        .uri = "/api/v2/tuner/reset", .method = HTTP_POST, .handler = POST_V2_tuner_reset, .user_ctx = rest_context};
+    httpd_register_uri_handler(http_server, &v2_tuner_reset_uri);
+
     httpd_uri_t v2_dashboard_options_uri = {
         .uri = "/api/v2/dashboard", .method = HTTP_OPTIONS, .handler = handle_options_request, .user_ctx = NULL};
     httpd_register_uri_handler(http_server, &v2_dashboard_options_uri);
@@ -242,16 +250,6 @@ esp_err_t start_rest_server(void * pvParameters)
         .uri = "/api/v2/system", .method = HTTP_OPTIONS, .handler = handle_options_request, .user_ctx = NULL};
     httpd_register_uri_handler(http_server, &v2_system_options);
 
-#if CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH
-    httpd_uri_t system_coredump_get_uri = {
-        .uri = "/api/system/coredump", .method = HTTP_GET, .handler = GET_system_coredump, .user_ctx = rest_context};
-    httpd_register_uri_handler(http_server, &system_coredump_get_uri);
-
-    httpd_uri_t system_coredump_options_uri = {
-        .uri = "/api/system/coredump", .method = HTTP_OPTIONS, .handler = handle_options_request, .user_ctx = NULL};
-    httpd_register_uri_handler(http_server, &system_coredump_options_uri);
-#endif
-
     httpd_uri_t system_restart_uri = {
         .uri = "/api/system/restart", .method = HTTP_POST, .handler = POST_restart, .user_ctx = rest_context};
     httpd_register_uri_handler(http_server, &system_restart_uri);
@@ -272,6 +270,10 @@ esp_err_t start_rest_server(void * pvParameters)
         .uri = "/api/system/reset-stats", .method = HTTP_POST, .handler = POST_reset_stats, .user_ctx = rest_context};
     httpd_register_uri_handler(http_server, &system_reset_stats_uri);
 
+    httpd_uri_t system_reset_found_uri = {
+        .uri = "/api/system/reset-found-blocks", .method = HTTP_POST, .handler = POST_reset_found_blocks, .user_ctx = rest_context};
+    httpd_register_uri_handler(http_server, &system_reset_found_uri);
+
     httpd_uri_t system_shutdown_uri = {
         .uri = "/api/system/shutdown", .method = HTTP_POST, .handler = POST_shutdown, .user_ctx = rest_context};
     httpd_register_uri_handler(http_server, &system_shutdown_uri);
@@ -288,9 +290,6 @@ esp_err_t start_rest_server(void * pvParameters)
         .uri = "/api/system", .method = HTTP_PATCH, .handler = PATCH_update_settings, .user_ctx = rest_context};
     httpd_register_uri_handler(http_server, &update_system_settings_uri);
 
-    httpd_uri_t update_influx_settings_uri = {
-        .uri = "/api/v2/influx", .method = HTTP_PATCH, .handler = PATCH_update_influx, .user_ctx = rest_context};
-    httpd_register_uri_handler(http_server, &update_influx_settings_uri);
 
     httpd_uri_t system_options_uri = {
         .uri = "/api/system",
@@ -300,33 +299,12 @@ esp_err_t start_rest_server(void * pvParameters)
     };
     httpd_register_uri_handler(http_server, &system_options_uri);
 
-    httpd_uri_t update_otp_uri = {
-        .uri = "/api/v2/otp", .method = HTTP_PATCH, .handler = PATCH_update_otp, .user_ctx = rest_context};
-    httpd_register_uri_handler(http_server, &update_otp_uri);
 
-    httpd_uri_t post_otp_uri = {
-        .uri = "/api/v2/otp", .method = HTTP_POST, .handler = POST_create_otp, .user_ctx = rest_context};
-    httpd_register_uri_handler(http_server, &post_otp_uri);
 
-    httpd_uri_t post_otp_session_uri = {
-        .uri = "/api/v2/otp/session", .method = HTTP_POST, .handler = POST_create_otp_session, .user_ctx = rest_context};
-    httpd_register_uri_handler(http_server, &post_otp_session_uri);
 
-    httpd_uri_t get_otp_status = {
-        .uri = "/api/v2/otp/status", .method = HTTP_GET, .handler = GET_otp_status, .user_ctx = rest_context};
-    httpd_register_uri_handler(http_server, &get_otp_status);
 
-    httpd_uri_t alert_info_get_uri = {
-        .uri = "/api/v2/alert", .method = HTTP_GET, .handler = GET_alert_info, .user_ctx = rest_context};
-    httpd_register_uri_handler(http_server, &alert_info_get_uri);
 
-    httpd_uri_t alert_update_patch_uri = {
-        .uri = "/api/v2/alert", .method = HTTP_PATCH, .handler = POST_update_alert, .user_ctx = rest_context};
-    httpd_register_uri_handler(http_server, &alert_update_patch_uri);
 
-    httpd_uri_t alert_test_uri = {
-        .uri = "/api/v2/alert/test", .method = HTTP_POST, .handler = POST_test_alert, .user_ctx = rest_context};
-    httpd_register_uri_handler(http_server, &alert_test_uri);
 
 
     httpd_uri_t update_post_ota_firmware = {
@@ -355,6 +333,17 @@ esp_err_t start_rest_server(void * pvParameters)
         .user_ctx = NULL
     };
     httpd_register_uri_handler(http_server, &update_ota_github_options_uri);
+
+    // core dump access for units without a serial monitor attached
+    httpd_uri_t coredump_summary_uri = {
+        .uri = "/api/system/coredump/summary", .method = HTTP_GET, .handler = GET_coredump_summary, .user_ctx = NULL};
+    httpd_register_uri_handler(http_server, &coredump_summary_uri);
+    httpd_uri_t coredump_get_uri = {
+        .uri = "/api/system/coredump", .method = HTTP_GET, .handler = GET_coredump, .user_ctx = NULL};
+    httpd_register_uri_handler(http_server, &coredump_get_uri);
+    httpd_uri_t coredump_delete_uri = {
+        .uri = "/api/system/coredump", .method = HTTP_DELETE, .handler = DELETE_coredump, .user_ctx = NULL};
+    httpd_register_uri_handler(http_server, &coredump_delete_uri);
 
     if (enter_recovery) {
         /* Make default route serve Recovery */

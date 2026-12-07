@@ -1,0 +1,4 @@
+# Debug overlay. Build with:
+#   idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.debug" build
+CONFIG_COMPILER_OPTIMIZATION_DEBUG=y
+CONFIG_HEAP_POISONING_COMPREHENSIVE=y

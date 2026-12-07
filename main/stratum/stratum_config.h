@@ -10,7 +10,8 @@ class StratumTaskV1;
 
 enum StratumProtocol {
     STRATUM_V1 = 0,
-    STRATUM_V2 = 1
+    STRATUM_V2 = 1,
+    STRATUM_GBT = 2 // solo against your own Bitcoin Core node (getblocktemplate)
 };
 
 class StratumConfig {
@@ -77,6 +78,10 @@ class StratumConfig {
 
     bool isSV2() {
         return m_protocol == STRATUM_V2;
+    }
+
+    bool isGBT() {
+        return m_protocol == STRATUM_GBT;
     }
 
     //static void toLog(const StratumConfig &cfg, const char* prefix="");

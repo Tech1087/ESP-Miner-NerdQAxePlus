@@ -6,14 +6,6 @@
 #include "bm1368.h"
 #include "nvs_config.h"
 #include "../pid/PID_v1_bc.h"
-#include "driver/gpio.h"
-
-// Ethernet (W5500 interposer) pin map, per board. GPIO_NUM_NC = not wired / not used.
-// rst = NC means the board resets the W5500 by RC (no GPIO); irq = NC means polling.
-struct EthPins {
-    gpio_num_t sclk = GPIO_NUM_NC, mosi = GPIO_NUM_NC, miso = GPIO_NUM_NC,
-               cs = GPIO_NUM_NC, rst = GPIO_NUM_NC, irq = GPIO_NUM_NC;
-};
 
 class Board {
 public:
@@ -231,6 +223,27 @@ public:
         return m_asicFrequency;
     }
 
+    // Clock of one chip: differs from getAsicFrequency() while the auto-tuner trims chips.
+    float getChipFrequency(int nr)
+    {
+        Asic *a = getAsics();
+        return (a && nr >= 0) ? a->getChipFrequency((uint8_t) nr) : (float) m_asicFrequency;
+    }
+
+    // The auto-tuner reports its base clock and voltage here so the dashboard and health
+    // checks see what is running. Runtime only: nothing is written to NVS.
+    void setRuntimeClocks(int frequency, int voltageMillis)
+    {
+        m_asicFrequency = frequency;
+        m_asicVoltageMillis = voltageMillis;
+    }
+
+    // Core regulator over-current fault limit in A (0 = unknown).
+    virtual float getVrCurrentLimitA()
+    {
+        return 0.0f;
+    }
+
     int getAbsMaxAsicFrequency() {
         return m_absMaxAsicFrequency;
     }
@@ -355,19 +368,6 @@ public:
     virtual bool hasEthernet() {
         return false;
     }
-
-    // W5500 ethernet pin map for this board; nullptr = board has no ethernet wiring.
-    virtual const EthPins *getEthPins() {
-        return nullptr;
-    }
-
-    // Called once after initBoard(): boards with a pluggable W5500 HAT probe for it
-    // here, once everything that may share its pins is known.
-    virtual void detectEthernet() {
-    }
-
-    // True if a W5500 interposer is present on this board's eth pins (via getEthPins()).
-    bool isEthConnected();
 
     virtual bool hasCanExtension() {
         return false;

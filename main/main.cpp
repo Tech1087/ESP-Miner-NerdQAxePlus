@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <string.h>
 
 #include "esp_attr.h"
@@ -5,6 +6,8 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_task_wdt.h"
+#include "sdkconfig.h"
+#include "console_log.h"
 #include "mbedtls/platform.h"
 #include "nvs_flash.h"
 
@@ -12,9 +15,9 @@
 #include "asic_jobs.h"
 #include "asic_result_task.h"
 #include "boards/board.h"
+#include "tuner/auto_tuner.h"
 #include "boards/nerdaxe.h"
 #include "boards/nerdaxegamma.h"
-#include "boards/nerdaxegaia.h"
 #include "boards/nerdeko.h"
 #include "boards/nerdhaxegamma.h"
 #include "boards/nerdoctaxegamma.h"
@@ -25,16 +28,13 @@
 #include "boards/q1370.h"
 #include "boards/q1373.h"
 #include "create_jobs_task.h"
-#include "discord.h"
 #include "global_state.h"
 #include "hashrate_monitor_task.h"
 #include "history.h"
 #include "http_server.h"
-#include "influx_task.h"
 #include "macros.h"
 #include "main.h"
 #include "nvs_config.h"
-#include "otp/otp.h"
 #include "ping_task.h"
 #include "serial.h"
 #include "stratum/stratum_manager_fallback.h"
@@ -60,12 +60,10 @@ StratumManager *STRATUM_MANAGER = nullptr;
 APIsFetcher APIs_FETCHER;
 FactoryOTAUpdate FACTORY_OTA_UPDATER;
 
-DiscordAlerter discordAlerter;
 
 AsicJobs asicJobs;
 EXT_RAM_BSS_ATTR AsicJobs slaveAsicJobs[CAN_SLAVE_MAX];
 
-OTP otp;
 SNTP sntp;
 
 NetworkManager NETWORK;
@@ -112,23 +110,6 @@ static void on_preferred_changed()
         SYSTEM_MODULE.setWifiStatus("WiFi Connected!");
     }
     request_stratum_reconnect();
-}
-
-// Bring up the W5500 if the board has ethernet. Called before and after initBoard();
-// it is set up (or attempted) only once.
-static void initEthernet(Board *board)
-{
-    static bool s_started = false;
-    if (s_started || !board->hasEthernet()) {
-        return;
-    }
-    s_started = true;
-
-    const EthPins *ep = board->getEthPins();
-    if (ep) {
-        NETWORK.setEthPins(ep->sclk, ep->mosi, ep->miso, ep->cs, ep->rst, ep->irq);
-    }
-    NETWORK.earlyEthSpiInit();
 }
 
 static void setup_network(bool hasEth)
@@ -235,6 +216,9 @@ void monitor_all_task_watermarks() {
 
 extern "C" void app_main(void)
 {
+    // line-based, non-blocking log output (see console_log.h)
+    console_log_init();
+
     initWatchdog();
 
     // use PSRAM because TLS costs a lot of internal RAM
@@ -244,7 +228,7 @@ extern "C" void app_main(void)
     ESP_ERROR_CHECK(nvs_flash_init());
 
     // shows and saves last reset reason
-    esp_reset_reason_t reason = SYSTEM_MODULE.showLastResetReason();
+    SYSTEM_MODULE.showLastResetReason();
 
     // migrate config
     Config::migrate_config();
@@ -279,9 +263,6 @@ extern "C" void app_main(void)
 #ifdef NERDAXEGAMMA
     Board *board = new NerdaxeGamma();
 #endif
-#ifdef NERDAXEGAIA
-    Board *board = new NerdaxeGaia();
-#endif
 #ifdef NERDHAXEGAMMA
     Board *board = new NerdHaxeGamma();
 #endif
@@ -300,17 +281,12 @@ extern "C" void app_main(void)
 
     // initialize everything non-asic-specific like
     // fan and serial and load settings from nvs
-    // on-board W5500 (Q1370/Q1373) or HAT detected in the constructor (NerdAxeGaia)
-    initEthernet(board);
+    if (board->hasEthernet()) {
+        NETWORK.earlyEthSpiInit();
+    }
 
     board->loadSettings();
     board->initBoard();
-
-    // pluggable W5500 HATs that can only be detected once the board is up (NerdQAxe
-    // family: I2C and the temp mux on shared pins are known). Still before the display init,
-    // the W5500 has to be set up before the LCD.
-    board->detectEthernet();
-    initEthernet(board);
 
 
     SYSTEM_MODULE.setBoard(board);
@@ -340,7 +316,7 @@ extern "C" void app_main(void)
         SYSTEM_MODULE.init();
         SYSTEM_MODULE.initDisplay();
 
-        xTaskCreatePSRAM(SYSTEM_MODULE.taskWrapper, "SYSTEM_task", 4096, &SYSTEM_MODULE, 3, NULL);
+        xTaskCreatePSRAM(SYSTEM_MODULE.taskWrapper, "SYSTEM_task", 6144, &SYSTEM_MODULE, 3, NULL); // fills the LCD snapshot
         xTaskCreatePSRAM(POWER_MANAGEMENT_MODULE.taskWrapper, "power mangement", 8192, (void *) &POWER_MANAGEMENT_MODULE, 10, NULL);
         SYSTEM_MODULE.setStartupDone();
 
@@ -376,12 +352,15 @@ extern "C" void app_main(void)
         SYSTEM_MODULE.init();
         SYSTEM_MODULE.initDisplay();
 
+        // auto-tuner: reads its settings now, starts working once the chips hash
+        AUTO_TUNER.init(board);
+
         // Start display-driving tasks BEFORE setup_network() so the display can show
         // the Portal screen when there is no network. setup_network() blocks forever
         // when neither WiFi nor LAN is available, so the SYSTEM_task must be running
         // beforehand — otherwise portalScreen() is never called and the display stays
         // on a blank (white) screen.
-        xTaskCreatePSRAM(SYSTEM_MODULE.taskWrapper, "SYSTEM_task", 4096, &SYSTEM_MODULE, 3, NULL);
+        xTaskCreatePSRAM(SYSTEM_MODULE.taskWrapper, "SYSTEM_task", 6144, &SYSTEM_MODULE, 3, NULL); // fills the LCD snapshot
         xTaskCreatePSRAM(POWER_MANAGEMENT_MODULE.taskWrapper, "power mangement", 8192, (void *) &POWER_MANAGEMENT_MODULE, 10, NULL);
         SYSTEM_MODULE.setStartupDone();
 
@@ -394,21 +373,8 @@ extern "C" void app_main(void)
             // wifi is connected, switch the AP off (no-op if already done by NetworkManager)
             NETWORK.shutdownApOnce();
 
-            // start the discord alerter early
-            discordAlerter.start();
-
-            // initialize OTP
-            if (!otp.init()) {
-                ESP_LOGE(TAG, "error init otp");
-            }
-
             // start SNTP
             sntp.start();
-
-            // we only use alerting if we are in a normal operating mode
-            if (reason == ESP_RST_TASK_WDT) {
-                discordAlerter.sendWatchdogAlert();
-            }
 
             // and continue with initialization
             POWER_MANAGEMENT_MODULE.lock();
@@ -419,11 +385,11 @@ extern "C" void app_main(void)
 
             xTaskCreatePSRAM(create_jobs_task, "stratum miner", 8192, NULL, 10, NULL);
             xTaskCreatePSRAM(ASIC_result_task, "asic result", 8192, NULL, 15, NULL);
-            xTaskCreatePSRAM(influx_task, "influx", 8192, NULL, 1, NULL);
             xTaskCreatePSRAM(APIs_FETCHER.taskWrapper, "apis ticker", 8192, (void *) &APIs_FETCHER, 5, NULL);
+            // refresh every 60 s from boot: the stratum manager checks each job against Bitcoin's tip
+            APIs_FETCHER.enableFetching();
             xTaskCreatePSRAM(wifi_monitor_task, "wifi monitor", 4096, NULL, 1, NULL);
-            // only with CAN hardware: on the NerdQAxe family the CAN pins are shared
-            // with the ethernet HAT
+            // only with CAN hardware (1.1.1): on the NerdQAxe family the CAN pins are shared with the ethernet HAT
             if (Config::isCanEnabled() && board->hasCanExtension()) {
                 can_init(board->getCanTxPin(), board->getCanRxPin());
                 xTaskCreate(can_master_task, "can master", 4096, NULL, 5, NULL);

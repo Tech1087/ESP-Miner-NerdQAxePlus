@@ -67,7 +67,6 @@ static uint64_t decode_varint(const uint8_t *data, int *offset, int data_len)
         return value;
     } else if (first_byte == 0xFE) {
         if (*offset + 4 > data_len) return 0;
-        /* unsigned: data[] << 24 on an int would sign-extend to a huge value */
         uint64_t value = (uint64_t) data[*offset] | ((uint64_t) data[*offset + 1] << 8) |
                         ((uint64_t) data[*offset + 2] << 16) | ((uint64_t) data[*offset + 3] << 24);
         *offset += 4;
@@ -81,6 +80,68 @@ static uint64_t decode_varint(const uint8_t *data, int *offset, int data_len)
         *offset += 8;
         return value;
     }
+}
+
+static const uint8_t AUXPOW_MAGIC[4] = {0xfa, 0xbe, 0x6d, 0x6d};
+
+static uint32_t rd_le32(const uint8_t *p)
+{
+    return (uint32_t) p[0] | ((uint32_t) p[1] << 8) | ((uint32_t) p[2] << 16) | ((uint32_t) p[3] << 24);
+}
+
+/* Look for the AuxPoW magic inside raw scriptSig bytes; fills the result on a hit. */
+static void scan_auxpow(const uint8_t *buf, int len, coinbase_result_t *result)
+{
+    if (!buf || len < 4 || result->auxpow_where) return;
+    for (int i = 0; i + 4 <= len; i++) {
+        if (memcmp(buf + i, AUXPOW_MAGIC, 4) != 0) continue;
+        result->auxpow_where = CB_AUXPOW_SCRIPTSIG;
+        if (i + 4 + 32 + 8 <= len) {
+            result->auxpow_merkle_size = rd_le32(buf + i + 36);
+            result->auxpow_merkle_nonce = rd_le32(buf + i + 40);
+        }
+        return;
+    }
+}
+
+/* Classify an OP_RETURN output and append it to the result. */
+static void add_commitment(const uint8_t *script, size_t script_len, coinbase_result_t *result)
+{
+    const uint8_t *data = script + 1;
+    size_t len = script_len - 1;
+    if (script_len >= 2 && script[1] >= 0x01 && script[1] <= 0x4b) {          /* direct push */
+        data = script + 2; len = script[1] <= script_len - 2 ? script[1] : script_len - 2;
+    } else if (script_len >= 3 && script[1] == 0x4c) {                         /* OP_PUSHDATA1 */
+        data = script + 3; len = script[2] <= script_len - 3 ? script[2] : script_len - 3;
+    }
+
+    uint8_t type = CB_COMMIT_OTHER;
+    if (len >= 4 && data[0] == 0xaa && data[1] == 0x21 && data[2] == 0xa9 && data[3] == 0xed) {
+        type = CB_COMMIT_WITNESS;
+    } else if (len >= 4 && memcmp(data, AUXPOW_MAGIC, 4) == 0) {
+        type = CB_COMMIT_AUXPOW;
+        if (!result->auxpow_where) {
+            result->auxpow_where = CB_AUXPOW_OUTPUT;
+            if (len >= 4 + 32 + 8) {
+                result->auxpow_merkle_size = rd_le32(data + 36);
+                result->auxpow_merkle_nonce = rd_le32(data + 40);
+            }
+        }
+    } else if (len >= 9 && memcmp(data, "RSKBLOCK:", 9) == 0) {
+        type = CB_COMMIT_RSK;
+    } else if (len >= 4 && memcmp(data, "CORE", 4) == 0) {
+        type = CB_COMMIT_CORE;
+    }
+
+    if (result->num_commitments >= CB_MAX_COMMITMENTS) return;
+    cb_commitment_t *cm = &result->commitments[result->num_commitments++];
+    cm->type = type;
+    cm->data_len = len > 255 ? 255 : (uint8_t) len;
+    size_t t = 0;
+    while (t < len && t < sizeof(cm->tag) - 1 && isprint(data[t])) { cm->tag[t] = (char) data[t]; t++; }
+    cm->tag[t] = '\0';
+    size_t hx = len < 20 ? len : 20;
+    for (size_t i = 0; i < hx; i++) snprintf(cm->hex + i * 2, 3, "%02x", data[i]);
 }
 
 /* Decode Bitcoin address from scriptPubKey */
@@ -309,6 +370,9 @@ esp_err_t coinbase_process(const char *coinbase_1,
             hex2bin(coinbase_2, (uint8_t *)result->scriptsig + coinbase_1_tag_len, coinbase_2_tag_len);
         }
 
+        /* merged-mining magic can only be seen in the raw bytes */
+        scan_auxpow((const uint8_t *) result->scriptsig, scriptsig_length, result);
+
         /* Filter non-printable characters */
         for (int i = 0; i < scriptsig_length; i++) {
             if (!isprint((unsigned char)result->scriptsig[i])) {
@@ -382,6 +446,7 @@ esp_err_t coinbase_process(const char *coinbase_1,
         offset += 8;
 
         result->total_value_satoshis += value_satoshis;
+        if (result->num_outputs < 255) result->num_outputs++;
 
         /* Read scriptPubKey length */
         if (offset >= coinbase_2_len) break;
@@ -397,6 +462,12 @@ esp_err_t coinbase_process(const char *coinbase_1,
                  (double)value_satoshis / 1e8,
                  (unsigned long long)value_satoshis);
 #endif
+
+        if (script_len > 0 && coinbase_2_bin[offset] == OP_RETURN) {
+            add_commitment(coinbase_2_bin + offset, (size_t) script_len, result);
+        } else if (value_satoshis > 0 && result->num_payouts < 255) {
+            result->num_payouts++;
+        }
 
         /* Match by exact scriptPubKey bytes for the payout-share calculation —
            case-correct for every address type (see address_to_scriptpubkey). */

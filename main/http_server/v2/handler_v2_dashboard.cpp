@@ -1,5 +1,7 @@
 #include "handler_v2_dashboard.h"
 
+#include <math.h>
+
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -7,10 +9,12 @@
 #include "ArduinoJson.h"
 #include "psram_allocator.h"
 #include "global_state.h"
+#include "tuner/auto_tuner.h"
 #include "nvs_config.h"
 #include "http_cors.h"
 #include "http_utils.h"
 #include "ping_task.h"
+#include "share_metrics.h"
 #include "tasks/can_master_task.h"
 
 static const char *TAG = "http_v2_dashboard";
@@ -73,7 +77,9 @@ esp_err_t GET_V2_dashboard(httpd_req_t *req)
         sys["boardError"]   = (int) SYSTEM_MODULE.getBoardError();
         sys["overheatTemp"] = Config::getOverheatTemp();
         // VR shutdown runs on fan channel 1, so it only exists on boards with two channels
-        sys["vrOverheatTemp"] = (board->getNumFans() > 1) ? Config::getFanOverheatTemp(1) : 0;
+        // (same field as upstream 1.1.3)
+        Board *vb = SYSTEM_MODULE.getBoard();
+        sys["vrOverheatTemp"] = (vb && vb->getNumFans() > 1) ? Config::getFanOverheatTemp(1) : 0;
     }
 
     // --- performance ---
@@ -85,22 +91,30 @@ esp_err_t GET_V2_dashboard(httpd_req_t *req)
         perf["hashRate10m"] = !shutdown ? history->getCurrentHashrate10m()      : 0.0;
         perf["hashRate1h"]  = !shutdown ? history->getCurrentHashrate1h()       : 0.0;
         perf["hashRate1d"]  = !shutdown ? history->getCurrentHashrate1d()       : 0.0;
+        {
+            // the hashRateXX values above ramp up while a window fills (for graphs);
+            // these are the real averages over the time covered so far
+            JsonArray wins = perf["windows"].to<JsonArray>();
+            static const uint32_t spans[4] = {60, 600, 3600, 86400};
+            for (int i = 0; i < 4; i++) {
+                double gh = 0.0; uint32_t cov = 0; bool full = false;
+                history->getWindow(i, gh, cov, full);
+                JsonObject w = wins.add<JsonObject>();
+                w["span"]       = spans[i];
+                w["hashRate"]   = !shutdown ? roundf((float) gh * 10.0f) / 10.0f : 0.0f;
+                w["coveredSec"] = cov > spans[i] ? spans[i] : cov;
+                w["full"]       = full;
+            }
+        }
         perf["bestDiff"]        = STRATUM_MANAGER->getBestDiff();
         perf["bestSessionDiff"] = STRATUM_MANAGER->getBestSessionDiff();
         perf["sharesAccepted"]  = STRATUM_MANAGER->getSharesAccepted();
         perf["sharesRejected"]  = STRATUM_MANAGER->getSharesRejected();
+        perf["foundBlocks"]     = STRATUM_MANAGER->getFoundBlocks();
+        perf["totalFoundBlocks"] = STRATUM_MANAGER->getTotalFoundBlocks();
         perf["frequency"]       = board->getAsicFrequency();
         perf["asicCount"]       = board->getAsicCount();
         perf["smallCoreCount"]  = board->getAsics() ? board->getAsics()->getSmallCoreCount() : 0;
-
-        // per-chip valid hashrate + hardware error hashrate (both GH/s) from the
-        // ASIC counters. total = hashRate + errorHashRate.
-        JsonArray chips = perf["chips"].to<JsonArray>();
-        for (int i = 0; i < board->getAsicCount(); i++) {
-            JsonObject chip = chips.add<JsonObject>();
-            chip["hashRate"]      = !shutdown ? HASHRATE_MONITOR.getChipHashrate(i)  : 0.0;
-            chip["errorHashRate"] = !shutdown ? HASHRATE_MONITOR.getChipErrorRate(i) : 0.0;
-        }
     }
 
     // --- power ---
@@ -115,7 +129,10 @@ esp_err_t GET_V2_dashboard(httpd_req_t *req)
         pwr["currentA"]          = POWER_MANAGEMENT_MODULE.getCurrent() / 1000.0f; // A
         pwr["currentAMin"]       = board->getMinCurrentA();
         pwr["currentAMax"]       = board->getMaxCurrentA();
-        pwr["coreVoltageActual"] = board->getVout(); // V
+        // smoothed (~10 s): the raw reading moves in 1.95 mV steps
+        pwr["coreVoltageActual"] = POWER_MANAGEMENT_MODULE.getVoutSmoothed() > 0.1f ? POWER_MANAGEMENT_MODULE.getVoutSmoothed() : board->getVout(); // V
+        pwr["coreVoltageRaw"] = board->getVout();                   // V, last reading
+        pwr["coreVoltageSet"] = board->getAsicVoltageMillis();      // mV, commanded (tuner or manual)
     }
 
     // --- thermal ---
@@ -140,6 +157,70 @@ esp_err_t GET_V2_dashboard(httpd_req_t *req)
         }
     }
 
+    // --- found-block record (lifetime, newest first) ---
+    {
+        char *log = Config::getFoundBlockLog();
+        JsonDocument fb(&allocator);
+        if (log && deserializeJson(fb, log) == DeserializationError::Ok && fb.is<JsonArray>()) {
+            doc["foundBlockLog"] = fb.as<JsonArray>();
+        } else {
+            doc["foundBlockLog"].to<JsonArray>();
+        }
+        free(log);
+    }
+
+    // --- per-ASIC ---
+    {
+        JsonArray asics = doc["asics"].to<JsonArray>();
+        for (int i = 0; i < board->getAsicCount(); i++) {
+            JsonObject a = asics.add<JsonObject>();
+            a["temp"]     = board->getChipTemp(i);
+            a["hashRate"] = !shutdown ? HASHRATE_MONITOR.getChipHashrate(i) : 0.0f; // GH/s
+            a["shares"]   = history->getAsicShares(i);
+            a["bestDiff"] = SHARE_METRICS.getAsicBestDiff(i);
+            a["freq"]     = board->getChipFrequency(i); // MHz, differs per chip while the tuner trims
+            if (board->getAsics()) a["vrFreq"] = board->getAsics()->getChipVrFrequency((uint8_t) i); // Hz, version rolling
+            {
+                // hardware errors from the chip's 0x4C counter, same unit as the hashrate (1.1.1)
+                const float err = !shutdown ? HASHRATE_MONITOR.getChipErrorRate(i) : 0.0f;
+                const float ok = !shutdown ? HASHRATE_MONITOR.getChipHashrate(i) : 0.0f;
+                a["errorHashRate"] = roundf(err * 10.0f) / 10.0f;
+                a["errPct"] = (ok + err) > 0.0f ? roundf(err / (ok + err) * 10000.0f) / 100.0f : 0.0f;
+            }
+
+            HashrateMonitor::ChipHealth hl;
+            if (HASHRATE_MONITOR.getChipHealth(i, hl)) {
+                static const char *reasons[] = {"", "hashrate", "shares"};
+                a["hashRate10m"]   = roundf(hl.avg10m * 10.0f) / 10.0f;
+                a["windowSamples"] = hl.samples;
+                a["vsPeersPct"]    = roundf(hl.vsPeersPct * 100.0f) / 100.0f;
+                a["vsExpectedPct"] = roundf(hl.vsExpectedPct * 100.0f) / 100.0f;
+                a["sharesZ"]       = roundf(hl.sharesZ * 100.0f) / 100.0f;
+                a["shareExpPct"]   = roundf(hl.shareExpPct * 100.0f) / 100.0f;
+                a["health"]        = hl.level;
+                a["healthReason"]  = reasons[hl.reason < 3 ? hl.reason : 0];
+            }
+        }
+    }
+
+    // --- auto-tuner summary (full status: /api/v2/tuner) ---
+    {
+        JsonDocument tj(&allocator);
+        AUTO_TUNER.statusJson(tj.to<JsonObject>());
+        JsonObject t = doc["tuner"].to<JsonObject>();
+        t["enabled"] = tj["enabled"];
+        t["mode"] = tj["mode"];
+        t["state"] = tj["state"];
+        t["blocker"] = tj["blocker"];
+        t["base"] = tj["base"];
+        t["voltage"] = tj["voltage"];
+        t["phaseRemainingSec"] = tj["phaseRemainingSec"];
+        if (tj["events"].size() > 0) t["lastEvent"] = tj["events"][0];
+    }
+
+    // --- share path timing ---
+    SHARE_METRICS.toJson(doc["sharePath"].to<JsonObject>(), board->getAsicCount());
+
     // --- stratum ---
     {
         JsonObject stratum = doc["stratum"].to<JsonObject>();
@@ -158,6 +239,8 @@ esp_err_t GET_V2_dashboard(httpd_req_t *req)
             pool["host"] = urls[i];
             pool["port"] = ports[i];
             pool["user"] = users[i];
+            // stratum response time: mining.submit -> pool result (network + pool processing)
+            SHARE_METRICS.poolResponseJson(i, pool["stratumRttMs"].to<JsonObject>());
         }
 
         for (int i = 0; i < 2; i++) {
@@ -185,7 +268,38 @@ esp_err_t GET_V2_dashboard(httpd_req_t *req)
                 bh["pool"]              = p;
                 bh["blockHeight"]       = cb.block_height;
                 bh["networkDifficulty"] = cb.network_difficulty;
-                bh["scriptSig"]         = cb.scriptsig;
+                bh["scriptSig"]         = (const char *) cb.scriptsig; // cast: copy, not a pointer into this stack copy
+                bh["outputs"]           = cb.num_outputs;
+                bh["payouts"]           = cb.num_payouts;
+                char merged[96];
+                StratumManager::mergedMiningSummary(cb, merged, sizeof(merged));
+                bh["mergedMining"]      = merged;   // "" when the coinbase only pays out
+                if (cb.auxpow_where) {
+                    JsonObject ax = bh["auxpow"].to<JsonObject>();
+                    ax["in"]    = cb.auxpow_where == CB_AUXPOW_SCRIPTSIG ? "scriptSig" : "output";
+                    ax["slots"] = cb.auxpow_merkle_size;
+                }
+                {
+                    StratumManager::ChainCheck ch = STRATUM_MANAGER->getChainCheck(p);
+                    static const char *chainNames[] = {"unknown", "bitcoin", "plausible", "mismatch"};
+                    JsonObject cj = bh["chain"].to<JsonObject>();
+                    cj["status"]            = chainNames[ch.status < 4 ? ch.status : 0];
+                    cj["jobHeight"]         = ch.jobHeight;
+                    cj["bitcoinTip"]        = ch.tip;
+                    cj["heightDelta"]       = ch.heightDelta;
+                    cj["jobDifficulty"]     = ch.jobDiff;
+                    cj["bitcoinDifficulty"] = ch.btcDiff;
+                    cj["reason"]            = ch.reason;
+                }
+                JsonArray cms = bh["commitments"].to<JsonArray>();
+                static const char *ctype[] = {"", "witness", "auxpow", "rsk", "core", "other"};
+                for (int i = 0; i < cb.num_commitments && i < CB_MAX_COMMITMENTS; i++) {
+                    JsonObject cm = cms.add<JsonObject>();
+                    cm["type"] = ctype[cb.commitments[i].type < 6 ? cb.commitments[i].type : 5];
+                    cm["len"]  = cb.commitments[i].data_len;
+                    cm["tag"]  = (const char *) cb.commitments[i].tag;
+                    cm["hex"]  = (const char *) cb.commitments[i].hex;
+                }
                 if (Config::getCoinbaseVerifyMode(p) > 0) {
                     bh["coinbaseValueTotalSatoshis"] = cb.total_value_satoshis;
                     bh["coinbaseValueUserSatoshis"]  = cb.user_value_satoshis;

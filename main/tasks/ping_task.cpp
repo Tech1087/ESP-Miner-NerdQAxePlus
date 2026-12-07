@@ -123,6 +123,10 @@ PingResult PingTask::perform_ping(const char *ip_str, const char *hostname_str)
     config.interval_ms = PING_INTERVAL_MS;
     config.timeout_ms = PING_TIMEOUT_MS;
     config.target_addr = target_addr;
+    // The success callback runs on esp_ping's own thread (default stack 2048 bytes)
+    // and logs through vsnprintf + the websocket log hook + the UART driver.
+    // That overflows the default stack; give it room.
+    config.task_stack_size = 6144;
 
     // Set callback to accumulate successful replies
     esp_ping_callbacks_t cbs = {};

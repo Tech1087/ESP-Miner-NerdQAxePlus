@@ -52,6 +52,39 @@ template <size_t N> class Median {
 
 
 class HashrateMonitor {
+  public:
+    // Per-chip health, re-evaluated every HR_INTERVAL.
+    //  - hashrate: 10-minute mean of the chip's nonce-counter rate against the mean of the
+    //    OTHER chips (single-chip boards: against frequency x small cores). Per 5 s sample the
+    //    rate swings about +-3%; over 120 samples the mean is good to about +-0.3%, so -3%
+    //    is far outside noise.
+    //  - shares: z-score of the chip's share count against an equal split since boot,
+    //    z = (s - N/n) / sqrt(N * (1/n) * (1 - 1/n)). Only shortfalls are flagged.
+    static constexpr int WINDOW = 120;          // samples (10 min at 5 s)
+    static constexpr int ShareCap = 16;         // max ASICs evaluated
+    static constexpr int WINDOW_MIN = 60;       // samples needed before the hashrate check applies
+    static constexpr float HR_WARN_PCT = -3.0f;
+    static constexpr float HR_CRIT_PCT = -5.0f;
+    static constexpr float SHARE_WARN_Z = -3.5f; // checked continuously, so a little past 3 sigma
+    static constexpr float SHARE_CRIT_Z = -5.0f;
+    static constexpr float SHARE_MIN_EXPECTED = 50.0f; // per chip, before z is meaningful
+
+    enum HealthReason : uint8_t { REASON_NONE = 0, REASON_HASHRATE = 1, REASON_SHARES = 2 };
+
+    struct ChipHealth {
+        float avg10m = 0.0f;        // GH/s, mean over the window
+        uint16_t samples = 0;       // samples in the window
+        float vsPeersPct = 0.0f;    // % vs the other chips' 10-min mean
+        float vsExpectedPct = 0.0f; // % vs frequency x small cores
+        float sharesZ = 0.0f;
+        float shareExpPct = 0.0f;   // expected share of all shares (100/n unless chips run different clocks)
+        float freq = 0.0f;          // MHz, this chip's clock
+        uint8_t level = 0;          // 0 ok, 1 warn, 2 crit
+        uint8_t reason = REASON_NONE;
+    };
+
+    bool getChipHealth(int nr, ChipHealth &out);
+
   private:
     // confirmed by long-term averages
     static constexpr double ERRATA_FACTOR = 1.046;
@@ -72,6 +105,13 @@ class HashrateMonitor {
     int64_t *m_prevResponse = nullptr;
     uint32_t *m_prevCounter = nullptr;
 
+    float *m_window = nullptr; // [m_asicCount][WINDOW] ring of per-chip samples
+    float *m_wnorm = nullptr;  // same ring, each sample divided by what the chip's clock should give
+    double *m_fsec = nullptr;  // per chip: integral of clock over time, weights the expected share split
+    int m_winPos = 0;
+    int m_winFill = 0;
+    ChipHealth *m_health = nullptr;
+    void updateHealth();
     // per-chip hardware error hashrate (GH/s), same delta mechanism as hashrate
     float *m_chipErrorRate = nullptr;
     int64_t *m_prevErrorResponse = nullptr;
@@ -93,6 +133,7 @@ class HashrateMonitor {
     float getTotalChipHashrate();
 
   public:
+    float getChipHashrate(int nr);
     HashrateMonitor();
 
     // Start the background task. period_ms = cadence of measurements,
@@ -106,8 +147,7 @@ class HashrateMonitor {
     // Called from RX dispatcher for each 0x4C hardware-error-count reply.
     void onErrorReply(uint8_t asic_idx, uint32_t counterNow);
 
-    // Per-chip accessors for the v2 dashboard.
-    float getChipHashrate(int nr);
+    // Per-chip accessor for the v2 dashboard (getChipHashrate is declared above).
     float getChipErrorRate(int nr);
 
     float getSmoothedTotalChipHashrate() {

@@ -135,38 +135,47 @@ esp_err_t APIsFetcher::http_event_handler(esp_http_client_event_t *evt) {
 }
 
 // Fetch Data - Performs an HTTP request and parses the response
+esp_http_client_handle_t APIsFetcher::newClient(const char* url)
+{
+    esp_http_client_config_t config = {};
+    config.url = url;
+    config.event_handler = http_event_handler;
+    config.crt_bundle_attach = crt_bundle_attach;
+    config.user_data = this;
+    config.timeout_ms = 10000;        // mempool.space can be slow to accept; 5 s default timed out often
+    config.keep_alive_enable = true;  // all requests in a cycle go to the same host: one TLS handshake
+    return esp_http_client_init(&config);
+}
+
 bool APIsFetcher::fetchData(const char* apiUrl, ApiType type)
 {
     m_responseLength = 0; // Reset buffer
 
-    esp_http_client_config_t config = {};
-    config.url = apiUrl;
-    config.event_handler = http_event_handler;
-    config.crt_bundle_attach = crt_bundle_attach;
-    config.user_data = this;
-
-    esp_http_client_handle_t client = esp_http_client_init(&config);
-    if (!client) {
-        ESP_LOGE(TAG, "Failed to initialize HTTP client.");
-        return false;
+    if (!m_client) {
+        m_client = newClient(apiUrl);
+        if (!m_client) {
+            ESP_LOGE(TAG, "Failed to initialize HTTP client.");
+            return false;
+        }
+    } else {
+        esp_http_client_set_url(m_client, apiUrl);
     }
 
-    esp_err_t err = esp_http_client_perform(client);
+    esp_err_t err = esp_http_client_perform(m_client);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "HTTP GET request failed: %s", esp_err_to_name(err));
-
-        ESP_LOGE(TAG, "HTTP request error details: errno=%d, transport=%s",
-                 esp_http_client_get_errno(client),
-                 esp_http_client_get_transport_type(client)==HTTP_TRANSPORT_OVER_SSL?"SSL":"TCP");
-
-        esp_http_client_cleanup(client);
+        ESP_LOGW(TAG, "GET %s failed: %s (errno=%d)", apiUrl, esp_err_to_name(err), esp_http_client_get_errno(m_client));
+        // drop the connection; the next request opens a fresh one
+        esp_http_client_cleanup(m_client);
+        m_client = nullptr;
         return false;
     }
 
-    ESP_LOGI(TAG, "HTTP Status = %d, Content-Length = %lld", esp_http_client_get_status_code(client),
-             esp_http_client_get_content_length(client));
-
-    esp_http_client_cleanup(client);
+    const int status = esp_http_client_get_status_code(m_client);
+    ESP_LOGI(TAG, "HTTP Status = %d, Content-Length = %lld", status, esp_http_client_get_content_length(m_client));
+    if (status != 200) {
+        ESP_LOGW(TAG, "GET %s returned HTTP %d", apiUrl, status);
+        return false;
+    }
 
     if (m_responseLength == 0) {
         ESP_LOGE(TAG, "Empty response received!");
@@ -201,6 +210,7 @@ bool APIsFetcher::fetchData(const char* apiUrl, ApiType type)
 
 // Parse Bitcoin price
 bool APIsFetcher::parseBitcoinPrice(JsonDocument &doc) {
+    if (!doc["USD"].is<uint32_t>() || doc["USD"].as<uint32_t>() == 0) return false;
     m_bitcoinPrice = doc["USD"].as<uint32_t>();
     ESP_LOGI(TAG, "Bitcoin price in USD: %lu", m_bitcoinPrice);
     return true;
@@ -208,6 +218,7 @@ bool APIsFetcher::parseBitcoinPrice(JsonDocument &doc) {
 
 // Parse Bloack Height
 bool APIsFetcher::parseBlockHeight(JsonDocument &doc) {
+    if (!doc.is<uint32_t>() || doc.as<uint32_t>() == 0) return false; // keep the last good tip
     m_blockHeigh = doc.as<uint32_t>();
     ESP_LOGI(TAG, "Current block: %lu", m_blockHeigh);
     return true;
@@ -216,7 +227,10 @@ bool APIsFetcher::parseBlockHeight(JsonDocument &doc) {
 bool APIsFetcher::parseHashrate(JsonDocument &doc) {
     double rawHash = doc["currentHashrate"].as<double>();  // Read as floating point
     double rawDiff = doc["currentDifficulty"].as<double>();  // Read as floating point
+    if (!(rawHash > 0.0) || !(rawDiff > 0.0)) return false;
 
+    m_netHashHs = rawHash;
+    m_netDiffRaw = rawDiff;
     m_netHash = static_cast<uint64_t>(rawHash / 1e18); // Convert to EH/s
     m_netDifficulty = static_cast<uint64_t>(rawDiff / 1e12); // Convert to T
 
@@ -228,6 +242,7 @@ bool APIsFetcher::parseHashrate(JsonDocument &doc) {
 
 
 bool APIsFetcher::parseFees(JsonDocument &doc) {
+    if (!doc["fastestFee"].is<uint32_t>()) return false;
     m_hourFee = doc["hourFee"].as<uint32_t>();
     m_halfHourFee = doc["halfHourFee"].as<uint32_t>();
     m_fastestFee = doc["fastestFee"].as<uint32_t>();
@@ -276,12 +291,29 @@ void APIsFetcher::fetchAll()
     const char* paths[] = { API_PATH_BTCPRICE, API_PATH_BLOCKHEIGHT, API_PATH_GLOBALHASH, API_PATH_GETFEES };
     const ApiType types[] = { APItype_PRICE, APItype_BLOCK_HEIGHT, APItype_HASHRATE, APItype_FEES };
 
+    // tip height and fees change every block: every cycle. Price and network hashrate/difficulty
+    // move slowly: every 10 minutes. An item that failed stays due and is retried next cycle.
+    static const int64_t intervalUs[4] = { 600LL * 1000000, 0, 600LL * 1000000, 0 };
+    const int64_t now = esp_timer_get_time();
+
+    bool any = false;
     for (int i = 0; i < 4; i++) {
+        if (m_okUs[i] && intervalUs[i] && now - m_okUs[i] < intervalUs[i] - 5LL * 1000000) continue;
         char* url = buildUrl(baseUrl, paths[i]);
         if (url) {
-            fetchData(url, types[i]);
+            if (fetchData(url, types[i])) {
+                m_okUs[i] = esp_timer_get_time();
+                any = true;
+            }
             free(url);
         }
+    }
+    if (m_client) {
+        esp_http_client_cleanup(m_client);
+        m_client = nullptr;
+    }
+    if (any) {
+        m_lastUpdateUs = esp_timer_get_time();
     }
 
     free(baseUrl);
@@ -296,7 +328,9 @@ void APIsFetcher::task() {
 
     while (true) {
         pthread_mutex_lock(&m_mutex);
-        pthread_cond_wait(&m_cond, &m_mutex); // Wait for enable signal
+        while (!m_enabled) {
+            pthread_cond_wait(&m_cond, &m_mutex); // Wait for enable signal
+        }
         pthread_mutex_unlock(&m_mutex);
 
         do{

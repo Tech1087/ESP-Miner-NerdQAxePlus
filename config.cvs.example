@@ -104,43 +104,6 @@ stratumdiff,data,u64,1000
 #autoscreenoff,data,u16,0
 
 # ─────────────────────────────────────────────────────────────────────────────
-# ↓↓↓ INFLUXDB TELEMETRY SETTINGS – Enable and configure stats reporting ↓↓↓
-# ─────────────────────────────────────────────────────────────────────────────
-
-# Enable stats upload to InfluxDB – 1: enable, 0: disable
-#influx_enable,data,u16,0
-
-# InfluxDB server URL (no trailing slash)
-#influx_url,data,string,http://192.168.0.123
-
-# InfluxDB HTTP API port (default: 8086)
-#influx_port,data,u16,8086
-
-# InfluxDB access token (default is the same as used by the monitoring docker setup)
-#influx_token,data,string,f37fh783hf8hq
-
-# InfluxDB bucket name – where your data lands
-#influx_bucket,data,string,nerdqaxeplus
-
-# InfluxDB organization name – required for v2 API
-#influx_org,data,string,nerdqaxeplus
-
-# Measurement prefix – helps identify data source in dashboards
-#influx_prefix,data,string,mainnet_stats
-
-# ─────────────────────────────────────────────────────────────────────────────
-# ↓↓↓ ALERTING ↓↓↓
-# ─────────────────────────────────────────────────────────────────────────────
-
-# Enable webhook alerter
-# An alert will be triggered if the device reboots after failing to submit a share for 1 hour.
-#alrt_disc_en,data,u16,0
-
-# Webhook URL
-# The firmware POSTs JSON with a single "content" field.
-#alrt_disc_url,data,string,https://example.com/webhook/alerts
-
-# ─────────────────────────────────────────────────────────────────────────────
 # ↓↓↓ STRATUM KEEPALIVE ↓↓↓
 # ─────────────────────────────────────────────────────────────────────────────
 

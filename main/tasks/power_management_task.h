@@ -33,12 +33,20 @@ class PowerManagementTask {
     float m_power = 0;
     float m_current = 0;
     bool m_shutdown = false;
+    uint16_t m_lastCoreVoltage = 0;
+    uint16_t m_lastAsicFrequency = 0;
     FanController m_fanController;
     Board* m_board = nullptr;
 
     void checkCoreVoltageChanged();
     void checkAsicFrequencyChanged();
     void checkVrFrequencyChanged();
+    float m_voutSmoothed = 0.0f; // core rail, EWMA over ~10 s (the raw reading moves in 1.95 mV steps)
+  public:
+    float getVoutSmoothed() { return m_voutSmoothed; }
+    // version-rolling frequency for a chip running at clockMhz (Hz)
+    uint32_t vrFrequencyFor(float clockMhz);
+  private:
     void readAndPublishPowerTelemetry();
     void applyAsicSettings();
     void task();
@@ -84,6 +92,13 @@ class PowerManagementTask {
     }
 
     uint16_t getFanRPM(int channel);
+
+    // the auto-tuner hands clocks back: record what is running so the manual path doesn't redo it
+    void markApplied(uint16_t frequency, uint16_t voltageMillis)
+    {
+        m_lastAsicFrequency = frequency;
+        m_lastCoreVoltage = voltageMillis;
+    }
 
     uint16_t getFanPerc(int ch = 0)
     {

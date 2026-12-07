@@ -8,7 +8,6 @@ SRCS
     "boards/board.cpp"
     "boards/nerdaxe.cpp"
     "boards/nerdaxegamma.cpp"
-    "boards/nerdaxegaia.cpp"
     "boards/nerdqaxeplus.cpp"
     "boards/nerdqaxeplus2.cpp"
     "boards/nerdoctaxeplus.cpp"
@@ -34,21 +33,20 @@ SRCS
     "boards/drivers/tmp451_mux_exp.cpp"
     "boards/drivers/fxl6408.cpp"
     "history.cpp"
-    "discord.cpp"
     "fan_controller.cpp"
     "./pid/PID_v1_bc.cpp"
     "./pid/pid_timer.cpp"
+    "./console_log.cpp"
+    "./share_metrics.cpp"
     "./http_server/http_server.cpp"
     "./http_server/http_cors.cpp"
     "./http_server/http_utils.cpp"
     "./http_server/http_websocket.cpp"
-    "./http_server/handler_influx.cpp"
-    "./http_server/handler_alert.cpp"
     "./http_server/handler_can_swarm.cpp"
     "./http_server/handler_system.cpp"
     "./http_server/handler_ota.cpp"
-    "./http_server/handler_otp.cpp"
     "./http_server/handler_restart.cpp"
+    "./http_server/handler_coredump.cpp"
     "./http_server/handler_shutdown.cpp"
     "./http_server/handler_wifi_scan.cpp"
     "./http_server/handler_file.cpp"
@@ -57,6 +55,8 @@ SRCS
     "./http_server/v2/handler_v2_settings.cpp"
     "./http_server/v2/handler_v2_identify.cpp"
     "./http_server/v2/handler_v2_system.cpp"
+    "./http_server/v2/handler_v2_network.cpp"
+    "./http_server/v2/handler_v2_tuner.cpp"
     "./self_test/self_test.cpp"
     "./stratum/stratum_api.cpp"
     "./stratum/stratum_transport.cpp"
@@ -67,7 +67,11 @@ SRCS
     "./stratum/stratum_manager_dual_pool.cpp"
     "./stratum/stratum_transport_noise.cpp"
     "./stratum/stratum_task_v2.cpp"
+    "./stratum/stratum_task_gbt.cpp"
+    "./stratum/gbt_core.cpp"
+    "./stratum/gbt_client.cpp"
     "./network/connect.cpp"
+    "./network/wifi_pmksa_guard.c"
     "./network/mdns_service.cpp"
     "./network/network_manager.cpp"
     "./network/w5500.cpp"
@@ -75,10 +79,11 @@ SRCS
     "./tasks/create_jobs_sv2.cpp"
     "./tasks/mining_info_v2.cpp"
     "./tasks/asic_result_task.cpp"
-    "./tasks/influx_task.cpp"
     "./tasks/ping_task.cpp"
     "./tasks/power_management_task.cpp"
     "./tasks/hashrate_monitor_task.cpp"
+    "./tuner/tuner_core.cpp"
+    "./tuner/auto_tuner.cpp"
     "./tasks/apis_task.cpp"
     "./tasks/wifi_health.cpp"
     "./tasks/can_task.cpp"
@@ -87,26 +92,22 @@ SRCS
     "./tasks/can_master_task.cpp"
     "./displays/displayDriver.cpp"
     "./displays/ui.cpp"
+    "./displays/console_ui.cpp"
     "./displays/ui_ipc.cpp"
     "./displays/button.cpp"
     "./displays/ui_helpers.cpp"
-    "./displays/images/ui_font_DigitalNumbers16.c"
-    "./displays/images/ui_font_DigitalNumbers28.c"
-    "./displays/images/ui_font_DigitalNumbers16.c"
-    "./displays/images/ui_font_OpenSansBold13.c"
-    "./displays/images/ui_font_OpenSansBold14.c"
-    "./displays/images/ui_font_OpenSansBold24.c"
-    "./displays/images/ui_font_OpenSansBold45.c"
-    "./displays/images/ui_font_vt323_21.c"
-    "./displays/images/ui_font_vt323_35.c"
+    "./displays/images/ui_font_chakra_sb40.c"
+    "./displays/images/ui_font_chakra_sb22.c"
+    "./displays/images/ui_font_chakra_md15.c"
+    "./displays/images/ui_font_chakra_md13.c"
+    "./displays/images/ui_font_chakra_sb11.c"
     "./displays/images/ui_img_found_block_png.c"
     "./displays/images/ui_img_safe_png.c"
     "./displays/images/ui_img_eth_png.c"
     "./displays/images/ui_img_can_png.c"
     "./displays/images/ui_img_wifi_png.c"
     "./displays/images/themes/themes.c"
-    "./otp/otp.cpp"
-    "./otp/qrcodegen.cpp"
+    "./displays/qrcodegen.cpp"
 
 
 
@@ -120,17 +121,15 @@ INCLUDE_DIRS
     "boards"
     "boards/drivers"
     "network"
+    "tuner"
     "../components/dns_server/include"
     "../components/bm1397/include"
-    "../components/influx/include"
 
 REQUIRES
     "app_update"
     "driver"
     "esp_adc"
     "esp_app_format"
-    "esp_partition"
-    "espcoredump"
     "esp_event"
     "esp_http_server"
     "esp_http_client"
@@ -151,44 +150,32 @@ REQUIRES
     "stratum_v2"
     "libsecp256k1"
     "esp_eth"
+    "espcoredump"
+    "spi_flash"
     "coinbase_decoder"
     "crt_bundle"
 
 )
 
 
-set(WEB_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/http_server/axe-os")
+# ESP-IDF 5.3.4 Wi-Fi boot crash work-around (network/wifi_pmksa_guard.c)
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=pmksa_cache_flush" "-Wl,-u,__wrap_pmksa_cache_flush")
 
-option(BUILD_WEB "Enable web UI build" ON)
+# --- Web UI -----------------------------------------------------------------
+# Static files in http_server/www are gzipped at build time and packed into the
+# "www" SPIFFS partition (build/www.bin). No npm or Node.js involved.
+idf_build_get_property(python PYTHON)
+set(WWW_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/http_server/www")
+set(WWW_OUT_DIR "${CMAKE_BINARY_DIR}/www_dist")
+set(WWW_STAMP "${CMAKE_BINARY_DIR}/www_dist.stamp")
+file(GLOB_RECURSE WWW_FILES CONFIGURE_DEPENDS "${WWW_SRC_DIR}/*")
 
-if(BUILD_WEB)
-    message(STATUS "Web UI build enabled")
+add_custom_command(
+    OUTPUT ${WWW_STAMP}
+    COMMAND ${python} "${CMAKE_CURRENT_SOURCE_DIR}/http_server/gzip_www.py" "${WWW_SRC_DIR}" "${WWW_OUT_DIR}" "${WWW_STAMP}"
+    DEPENDS ${WWW_FILES} "${CMAKE_CURRENT_SOURCE_DIR}/http_server/gzip_www.py"
+    COMMENT "Compressing web UI"
+    VERBATIM)
+add_custom_target(www_dist DEPENDS ${WWW_STAMP})
 
-    if("$ENV{GITHUB_ACTIONS}" STREQUAL "true")
-        spiffs_create_partition_image(www ${WEB_SRC_DIR}/dist/axe-os FLASH_IN_PROJECT)
-    else()
-        find_program(NPM_EXECUTABLE npm)
-        if(NOT NPM_EXECUTABLE AND NOT EXISTS ${WEB_SRC_DIR}/dist)
-            message(FATAL_ERROR "npm is not found! Please install it to proceed.")
-        endif()
-
-        ExternalProject_Add(
-            web_ui_dist
-            PREFIX ${CMAKE_BINARY_DIR}/web_ui_dist
-            SOURCE_DIR ${WEB_SRC_DIR}
-            DOWNLOAD_COMMAND ""
-            CONFIGURE_COMMAND ${NPM_EXECUTABLE} i
-            BUILD_COMMAND ${NPM_EXECUTABLE} run build
-            INSTALL_COMMAND ""
-            BUILD_ALWAYS OFF
-            BUILD_IN_SOURCE TRUE
-        )
-
-        add_dependencies(${COMPONENT_LIB} web_ui_dist)
-
-        spiffs_create_partition_image(www ${WEB_SRC_DIR}/dist/axe-os FLASH_IN_PROJECT DEPENDS web_ui_dist)
-    endif()
-else()
-    message(STATUS "Web UI build disabled – using prebuilt dist/ directory.")
-    spiffs_create_partition_image(www ${WEB_SRC_DIR}/dist/axe-os FLASH_IN_PROJECT)
-endif()
+spiffs_create_partition_image(www ${WWW_OUT_DIR} FLASH_IN_PROJECT DEPENDS www_dist)

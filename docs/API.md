@@ -1,7 +1,6 @@
 # NerdQAxe REST API
 
 All endpoints require access from the local network (RFC 1918 private IPs, localhost, `.local` hostnames).
-Endpoints that modify state require OTP authentication via `X-TOTP` or `X-OTP-Session` header when OTP is enabled.
 
 Responses are `application/json` unless noted otherwise.
 
@@ -19,16 +18,11 @@ Lightweight endpoint for device identification (no polling).
 {
   "deviceModel": "NerdQAxe+",
   "defaultTheme": "default",
-  "otp": true,
-  "apActive": false,
-  "coreDumpDownload": false,
   "can": {
     "enabled": false
   }
 }
 ```
-
-`coreDumpDownload` is `true` only on diagnostic builds that include panic core dumps and `GET /api/system/coredump`.
 
 ---
 
@@ -84,7 +78,7 @@ Real-time mining telemetry. Used by the Home page (polled every 2s).
     "shutdown": false,
     "boardError": 0,
     "overheatTemp": 75,
-    "vrOverheatTemp": 80
+    "vrOverheatTemp": 75
   },
   "performance": {
     "hashRateTimestamp": 1716700000000,
@@ -93,19 +87,19 @@ Real-time mining telemetry. Used by the Home page (polled every 2s).
     "hashRate10m": 1198.3,
     "hashRate1h": 1200.0,
     "hashRate1d": 1199.7,
+    "windows": [
+      { "span": 60,    "hashRate": 1195.0, "coveredSec": 60,  "full": true },
+      { "span": 600,   "hashRate": 1198.3, "coveredSec": 540, "full": false },
+      { "span": 3600,  "hashRate": 1198.3, "coveredSec": 540, "full": false },
+      { "span": 86400, "hashRate": 1198.3, "coveredSec": 540, "full": false }
+    ],
     "bestDiff": 1234567.89,
     "bestSessionDiff": 234567.89,
     "sharesAccepted": 4200,
     "sharesRejected": 3,
     "frequency": 525,
     "asicCount": 4,
-    "smallCoreCount": 672,
-    "chips": [
-      { "hashRate": 300.2, "errorHashRate": 0.8 },
-      { "hashRate": 299.7, "errorHashRate": 1.1 },
-      { "hashRate": 300.4, "errorHashRate": 0.6 },
-      { "hashRate": 300.1, "errorHashRate": 0.9 }
-    ]
+    "smallCoreCount": 672
   },
   "power": {
     "watts": 15.2,
@@ -149,6 +143,7 @@ Real-time mining telemetry. Used by the Home page (polled every 2s).
         "bestDiff": 1234567.89,
         "pingRtt": 42,
         "pingLoss": 0,
+        "stratumRttMs": { "last": 61.2, "avg": 58.7, "count": 4203 },
         "poolDifficulty": 10000,
         "networkDifficulty": 88000000000000
       },
@@ -192,11 +187,123 @@ Real-time mining telemetry. Used by the Home page (polled every 2s).
 }
 ```
 
+Per-ASIC and share-path fields (added with the NerdQX Console UI):
+
+```json
+"performance": { "...": "...", "foundBlocks": 0, "totalFoundBlocks": 0 },
+"asics": [
+  {
+    "temp": 64.13, "hashRate": 2001.4, "shares": 1394, "bestDiff": 2190000,
+    "hashRate10m": 2003.5, "windowSamples": 120, "vsPeersPct": 0.0, "vsExpectedPct": -0.31,
+    "sharesZ": 0.11, "health": 0, "healthReason": ""
+  }
+],
+"sharePath": {
+  "jobLatencyMs":     { "last": 6.1,  "avg": 6.4,  "count": 131 },
+  "nonceToSubmitMs":  { "last": 2.9,  "avg": 3.1,  "count": 498 },
+  "submitToAcceptMs": { "last": 17.8, "avg": 18.6, "count": 498 },
+  "lastAcceptAgeSec": 7,
+  "lastRejectAgeSec": -1
+}
+```
+
+- Health (firmware-side, every 5 s): `hashRate10m` is the mean of the last `windowSamples` 5-second readings (up to 120 = 10 min). `vsPeersPct` compares it with the mean of the other chips (single-chip boards: with frequency × small cores, also given as `vsExpectedPct`). `sharesZ` = (shares − N/n) / √(N·(1/n)·(1−1/n)), 0 until each chip expects 50 shares. `health`: 0 ok, 1 drift (`vsPeersPct` ≤ −3 with ≥ 60 samples, or `sharesZ` ≤ −3.5), 2 check (≤ −5 / ≤ −5). `healthReason` is `"hashrate"`, `"shares"` or empty. Level changes are logged by `hashrate_monitor`.
+- `asics[].hashRate` is GH/s from the chip's nonce counter; `shares` counts nonces at or above the ASIC difficulty since boot; `bestDiff` is the chip's best nonce this session.
+- `jobLatencyMs`: pool line carrying `mining.notify` received → first job from it sent to the ASICs. `nonceToSubmitMs`: ASIC result dequeued → `mining.submit` written. `submitToAcceptMs`: submit written → pool result received (all pools together; per pool it is `stratum.pools[].stratumRttMs`). `last` plus an EWMA (α = 1/8); a metric object is empty until its first sample. Ages are `-1` until the first event.
+
+`pools[].bestDiff`: best nonce difficulty found on that pool's jobs this session. Resets at boot, when that pool's settings change, or on Reset. In dual pool mode each pool keeps its own; the top-level `bestSessionDiff` is the higher of the two.
+
+`system.vrOverheatTemp`: the VR shutdown temperature (°C, Fan 2's "Shutdown at" setting; 0 on boards with one fan channel). Same field as upstream 1.1.3. The dashboard scales its VR bar to it; the auto-tuner stops climbing 5 °C below it.
+
+Ping vs stratum response, per pool:
+- `pingRtt` / `pingLoss`: ICMP echo to the pool's resolved IP (7 pings per round, one round a minute). Network only.
+- `stratumRttMs`: `mining.submit` written → that pool's result (`last` + EWMA α = 1/8). Network plus the pool's own share handling, the same number AxeOS shows as "response time". Stratum V1 pairs each result with its submit by JSON-RPC `id`; V2 acks arrive in submit order and are paired in order. Empty until the pool answers its first share. The legacy `/api/system/info` reports the EWMA as `responseTime` (ms) for the same pool as `lastpingrtt`.
+
 The `history` object is only present when `ts` query parameter is provided. It contains arrays of hashrate and temperature samples for charting.
 
-`performance.chips[]` has one entry per ASIC (`asicCount` entries) with the per-chip valid hashrate (`hashRate`) and the hashrate lost to hardware errors (`errorHashRate`), both in GH/s from the ASIC counters. The chip's total is `hashRate + errorHashRate`. Both are `0` while the device is shut down.
+Coinbase extras on each `coinbase.blockHeaders[]` entry (decoded from every job, V1 and V2):
+
+```json
+"outputs": 5, "payouts": 2,
+"mergedMining": "AuxPoW (8 aux slots) + RSK",
+"auxpow": { "in": "scriptSig", "slots": 8 },
+"commitments": [
+  { "type": "rsk", "len": 41, "tag": "RSKBLOCK:", "hex": "52534b424c4f434b3a000102030405060708090a" },
+  { "type": "witness", "len": 36, "tag": "", "hex": "aa21a9ed..." }
+]
+```
+
+- `auxpow` is present only when the AuxPoW magic `fabe6d6d` is found (scriptSig or an OP_RETURN). `slots` is the aux merkle size; the aux chains themselves are not identifiable from the coinbase.
+- `commitments[]` lists every OP_RETURN output: `witness` (BIP141, normal), `auxpow`, `rsk` (`RSKBLOCK:`), `core` (`CORE`), `other`. `mergedMining` summarises everything except the witness commitment and is `""` for a coinbase that only pays out. Changes are logged by `stratum-manager`.
+
+Chain check on each `coinbase.blockHeaders[]` entry:
+
+```json
+"chain": { "status": "bitcoin", "jobHeight": 973194, "bitcoinTip": 973193, "heightDelta": 0,
+           "jobDifficulty": 1.406e14, "bitcoinDifficulty": 1.4058e14, "reason": "" }
+```
+
+`status` is `bitcoin` (job height within ±3 of tip + 1 and nBits difficulty within 2× of Bitcoin's), `plausible` (no fresh tip, difficulty at Bitcoin scale), `mismatch` (height or difficulty disagree, or difficulty below 1e13), or `unknown`. The tip comes from the miner's mempool fetch, which now refreshes every 60 s from boot. A switch to or from `mismatch` is logged by `stratum-manager`.
+
+Found-block record:
+
+```json
+"foundBlockLog": [
+  { "time": 1792990000, "uptime": 5400, "height": 973170, "netDiff": 1.4e14, "shareDiff": 1.5e14,
+    "pool": "parasite.wtf", "protocol": "V1", "merged": "", "chain": "bitcoin" }
+]
+```
+
+Newest first, last 8 kept in NVS. `time` is 0 if the clock was not set. A block is counted when a share beats its job's own nBits target, so `netDiff` tells mainnet from test networks. `POST /api/system/reset-found-blocks` clears the lifetime counter and this record.
 
 `stratum.pools[]` always contains both pool configs in config order: index 0 = primary, index 1 = fallback (failover mode) or secondary (dual pool mode). `active` marks the pool that is currently mining — in failover mode exactly one entry is active (also reflected by `usingFallback`), in dual pool mode both are. In failover mode the session stats (`accepted`, `rejected`, `bestDiff`, `poolDifficulty`, `networkDifficulty`) are shared between both pools and reported on the active entry only.
+
+A pool that mines from your own Bitcoin Core node (`protocol` 2, see [Bitcoin Core solo mining](BITCOIN_CORE.md)) also carries `gbt`:
+
+```json
+"gbt": {
+  "active": true, "longPoll": true, "emptyJob": false,
+  "height": 967720, "txCount": 3104, "fees": 1911587, "coinbaseValue": 314411587,
+  "templateKb": 2412, "fetchMs": 3870, "templateAgeS": 312, "nodeAgeS": 0,
+  "blocksSubmitted": 0, "blocksAccepted": 0, "lastBlock": "", "lastResult": "", "lastError": "",
+  "payout": "bc1q..."
+}
+```
+
+- `longPoll`: the node answers `waitfornewblock` (Core 29+); `false` means it is polled with `getbestblockhash` every 2 s.
+- `emptyJob`: on a new block the miner switches at once to an empty block (coinbase only) while the full template is read; `height`/`txCount`/`fees` describe the template being mined.
+- `fees`, `coinbaseValue`: satoshis (`coinbaseValue` = subsidy + fees, all paid to `payout`). `templateKb`: size of the template answer; `fetchMs`: how long reading it took.
+- `templateAgeS`, `nodeAgeS`: seconds since the template was built / since the node last answered anything; `-1` before the first.
+- `blocksSubmitted`/`blocksAccepted`, `lastBlock` (hash), `lastResult` (`accepted` or the node's reject reason): blocks sent with `submitblock`.
+- `lastError`: why the last connection to the node ended (e.g. `401: wrong rpcuser:rpcpassword`, `403: call not allowed (rpcwhitelist)`).
+- Shares are only sent to the node when they meet the network target (a block), so `accepted`/`rejected` and `stratumRttMs` stay at zero for such a pool, and `poolDifficulty` equals the network difficulty.
+
+---
+
+### Network
+
+#### `GET /api/v2/network`
+
+Bitcoin network data the miner fetches from its mempool endpoint (default or custom, see `mempoolUrl` in settings). The first request also keeps the fetcher refreshing every 60 s.
+
+```json
+{
+  "updatedAgeSec": 42,
+  "tipAgeSec": 42,
+  "price": 81616,
+  "blockHeight": 967719,
+  "blocksToHalving": 82281,
+  "netHash": 9.38e20,
+  "netDifficulty": 1.32e14,
+  "fastestFee": 2,
+  "halfHourFee": 1,
+  "hourFee": 1,
+  "mempoolUrl": "https://mempool.space",
+  "mempoolCustom": false
+}
+```
+
+`updatedAgeSec` is `-1` until a fetch has succeeded. `tipAgeSec` is the age of the last tip height that actually arrived; the wrong-chain check compares job heights only while it is under 300 s and falls back to the difficulty tests otherwise. Tip and fees refresh every 60 s; price and network hashrate every 10 minutes, over one connection per cycle. `netHash` is H/s.
 
 ---
 
@@ -211,7 +318,6 @@ Full device configuration. Used by the Settings page.
   "asicModel": "BM1370",
   "deviceModel": "NerdQAxe+",
   "version": "1.2.3",
-  "otp": true,
   "can": { "hasExtension": false, "enabled": false },
 
   "frequency": 525,
@@ -267,9 +373,32 @@ Full device configuration. Used by the Settings page.
 }
 ```
 
+`performance.hashRate1m/10m/1h/1d` ramp up from zero while a window fills (they are meant for graphs). `performance.windows[]` gives the real average over the time covered so far, with `full` once the whole window is covered.
+
+Each `asics[]` entry also carries `freq` (MHz, that chip's clock: differs per chip while the auto-tuner trims), `errorHashRate` (GH/s lost to hardware errors, ASIC register 0x4C) and `errPct` (errors / (valid + errors) × 100). `shareExpPct` is the share of all shares the chip's clock should earn; `sharesZ` and `vsPeersPct` are computed against each chip's own clock. The top-level `tuner` object summarises the auto-tuner (`enabled`, `mode`, `state`, `blocker`, `base`, `voltage`, `phaseRemainingSec`, `lastEvent`).
+
+#### Pool protocol
+
+`pools[].protocol`: `0` Stratum V1, `1` Stratum V2, `2` Bitcoin Core (solo, getblocktemplate). For `2`, `url`/`port` are the node's RPC address, `user` is the payout address (a `.worker` suffix is ignored) and `password` is `rpcuser:rpcpassword`; `tls`, `enonceSubscribe` and the SV2 fields are ignored. Changing `protocol` takes effect after a restart. See [Bitcoin Core solo mining](BITCOIN_CORE.md).
+
+#### Version rolling and core voltage
+
+`vrFrequency` (Hz) is the rate at which each chip steps the rolled version field (register 0x10); the 16-bit field wraps every 65536 / f seconds. With `vrFrequencyAuto` (default on) each chip runs `vrFrequency × chip clock / vrReferenceFrequency` (the board's default clock), capped so the wrap time stays at least twice the job interval; per-chip values are in `asics[].vrFreq`. `power.coreVoltageActual` is the regulator reading smoothed over ~10 s (the raw value, `coreVoltageRaw`, moves in 1.95 mV steps); `coreVoltageSet` is the commanded mV.
+
+#### Auto-tuner
+
+`GET /api/v2/settings` includes `tuner` (`enabled`, `mode` 0 = max hashrate / 1 = efficiency, `freqMin`, `freqMax` MHz base clock, `voltMin`, `voltMax` mV, `fanCap` %, `tempLimit` °C hottest chip, `powerCap` W input) and `boardLimits` (`absMaxFrequency`, `absMinCoreVoltage`, `absMaxCoreVoltage`, `vrTripA`, `maxPowerW`, `asicCount`, `smallCoreCount`, `powerK` = measured core W / (MHz × V²), `inputOverheadW`). PATCH the same `tuner` object (any subset). While the tuner is enabled, `frequency` and `coreVoltage` in settings are the manual values it hands back to when disabled.
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/api/v2/tuner` | Status: `state` (off, waiting, warmup, settling, measuring, paused), `phaseRemainingSec`, `base`, `voltage`, `voltageMeasured`, `holds`, `plateau`, `railLimited`, `blocker`, `autoDisabled`, `window` {fan, power, temp}, `chips[]` {freq, trim, ratio, errPct, status 0 stable / 1 near limit / 2 unstable}, `lastGood` {base, voltage, trims[]}, `events[]` {ago s, text} newest first, `thresholds`, `board` (as `boardLimits`) |
+| `POST` | `/api/v2/tuner/reset` | Forget the last proven point and plateau. `204 No Content` |
+
+`absMaxFrequency` (MHz) and `absMaxCoreVoltage` (mV) are the board's hard limits; a PATCH above them is rejected.
+
 #### `PATCH /api/v2/settings`
 
-Update device configuration. Requires OTP. All fields are optional — only provided fields are updated.
+Update device configuration. All fields are optional — only provided fields are updated.
 
 Accepts the same structure as `GET /api/v2/settings`. Pool settings use the `pools[]` array format.
 
@@ -323,139 +452,6 @@ Accepts the same structure as `GET /api/v2/settings`. Pool settings use the `poo
 ```
 
 **Response**: `200 OK` (empty body). Device subsystems are automatically reloaded after saving.
-
----
-
-### Alerts (Webhook)
-
-#### `GET /api/v2/alert`
-
-Returns webhook alert configuration. The webhook URL is **not** returned for security.
-
-```json
-{
-  "watchdogEnable": 1,
-  "blockFoundEnable": 1,
-  "bestDiffEnable": 0,
-  "coinbaseVerifyEnable": 0,
-  "showBlockFoundScreen": 1
-}
-```
-
-#### `PATCH /api/v2/alert`
-
-Update alert configuration. Requires OTP.
-
-**Request body** (all fields optional):
-
-```json
-{
-  "webhookUrl": "https://example.com/webhook/alerts",
-  "watchdogEnable": true,
-  "blockFoundEnable": true,
-  "bestDiffEnable": false,
-  "coinbaseVerifyEnable": false,
-  "showBlockFoundScreen": true
-}
-```
-
-**Response**: `200 OK` (empty body)
-
-#### `POST /api/v2/alert/test`
-
-Send a test message to the configured webhook. Requires OTP.
-
-**Request body**: empty
-
-**Response**: `"ok"` (plain text) on success, `500` on failure.
-
----
-
-### InfluxDB
-
-#### `GET /api/v2/influx`
-
-Returns InfluxDB configuration. The token is **not** returned for security.
-
-```json
-{
-  "url": "http://influxdb.local",
-  "port": 8086,
-  "bucket": "mining",
-  "org": "myorg",
-  "prefix": "nerdqaxe",
-  "enabled": 1
-}
-```
-
-#### `PATCH /api/v2/influx`
-
-Update InfluxDB configuration. Requires OTP. Device restart needed for changes to take effect.
-
-**Request body** (all fields optional):
-
-```json
-{
-  "enabled": true,
-  "url": "http://influxdb.local",
-  "port": 8086,
-  "token": "my-secret-token",
-  "bucket": "mining",
-  "org": "myorg",
-  "prefix": "nerdqaxe"
-}
-```
-
-**Response**: `200 OK` (empty body)
-
----
-
-### OTP / Security
-
-#### `GET /api/v2/otp/status`
-
-```json
-{ "enabled": true }
-```
-
-#### `POST /api/v2/otp`
-
-Start OTP enrollment. Displays a QR code on the device screen for scanning with an authenticator app. Only allowed when OTP is **not** yet enabled.
-
-**Request body**: empty
-
-**Response**: `200 OK` (empty body). Returns `405` if OTP is already enabled.
-
-#### `PATCH /api/v2/otp`
-
-Complete enrollment or disable OTP. Requires `X-TOTP` header with a valid 6-digit code.
-
-**Request body**:
-
-```json
-{ "enabled": true }
-```
-
-**Response**: `200 OK` (empty body). Returns `401` if TOTP is invalid.
-
-#### `POST /api/v2/otp/session`
-
-Create a session token to avoid repeated OTP prompts. Requires `X-TOTP` header. Only works when OTP is enabled.
-
-**Request headers**:
-- `X-TOTP` (required): 6-digit TOTP code
-
-**Response**:
-
-```json
-{
-  "token": "LGQ7I2GZ6L2WRCJX...",
-  "ttlMs": 86400000,
-  "expiresAt": 1716789000000
-}
-```
-
-Use the returned token in subsequent requests via `X-OTP-Session` header.
 
 ---
 
@@ -573,10 +569,8 @@ These endpoints remain on v1 for backwards compatibility (Swarm discovery across
 |---|---|---|
 | `GET` | `/api/system/info` | Full system info (used by Swarm page for remote device discovery) |
 | `PATCH` | `/api/system` | Update system settings |
-| `POST` | `/api/system/restart` | Restart device (requires OTP) |
-| `POST` | `/api/system/shutdown` | Shutdown device (requires OTP) |
-| `POST` | `/api/system/reset-stats` | Reset session stats; `?allTime=1` also resets all-time stats (requires OTP), see below |
-| `GET` | `/api/system/coredump` | Download the last panic core dump (diagnostic builds only, requires OTP) |
+| `POST` | `/api/system/restart` | Restart device |
+| `POST` | `/api/system/shutdown` | Shutdown device |
 | `POST` | `/api/system/OTA` | Upload firmware binary |
 | `POST` | `/api/system/OTAWWW` | Upload web UI binary |
 | `POST` | `/api/system/OTA/github` | One-click GitHub OTA update |
@@ -584,21 +578,4 @@ These endpoints remain on v1 for backwards compatibility (Swarm discovery across
 | `GET` | `/api/swarm/info` | Get swarm device list |
 | `PATCH` | `/api/swarm` | Update swarm configuration |
 
-#### `POST /api/system/reset-stats`
-
-Resets the session stats: shares, session best difficulty, pool errors and blocks found in this session. Returns `204 No Content`.
-
-| Param | Type | Description |
-|---|---|---|
-| `allTime` | `1` / `true` | Optional. Also resets the persisted all-time stats (best difficulty, total found blocks). This cannot be undone and requires OTP when it is enabled. |
-
 ---
-
-## Authentication
-
-When OTP is enabled, write operations require one of:
-
-- **`X-TOTP` header**: 6-digit TOTP code from authenticator app
-- **`X-OTP-Session` header**: Session token obtained from `POST /api/v2/otp/session`
-
-Session tokens are valid for 24 hours by default. Rate limiting applies: 5 failed TOTP attempts within 60 seconds triggers a 5-minute lockout.

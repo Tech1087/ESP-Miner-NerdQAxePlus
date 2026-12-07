@@ -26,10 +26,6 @@ esp_err_t POST_WWW_update(httpd_req_t *req)
         return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
     }
 
-    // disable OTP when in recovery mode
-    if (!enter_recovery && validateOTP(req) != ESP_OK) {
-        return ESP_FAIL;
-    }
 
     if (req->content_len == 0) {
         // would erase the partition and report success without writing anything
@@ -118,10 +114,6 @@ esp_err_t POST_OTA_update(httpd_req_t *req)
 
     if (is_network_allowed(req) != ESP_OK) {
         return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
-    }
-
-    if (validateOTP(req) != ESP_OK) {
-        return ESP_FAIL;
     }
 
     esp_ota_handle_t ota_handle = 0;
