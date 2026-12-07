@@ -47,8 +47,11 @@ idf.py build
 
 This gives `build/esp-miner.bin` (firmware) and `build/www.bin` (web interface).
 
-- **Update a running miner:** System page → upload `esp-miner.bin`, wait for the restart, then
-  upload `www.bin`. Settings are kept.
+- **Update a running miner:** upload the firmware first, wait for the restart, then `www.bin`.
+  Settings are kept. On the official firmware (AxeOS → Settings → Update) the firmware file must
+  be named exactly `esp-miner-NerdQX.bin` and the web interface `www.bin`, so the releases use
+  those names. A build makes `build/esp-miner.bin`; rename it before updating from the official
+  firmware. This firmware's own System page accepts either name.
 - **Over USB** (first install or recovery): `idf.py -p /dev/ttyACM0 flash monitor`. Writes the
   firmware, the web interface and the bootloader; saved settings are kept.
 
