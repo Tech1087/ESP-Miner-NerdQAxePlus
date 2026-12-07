@@ -76,7 +76,7 @@ cd ..
 # only needed if you cloned without --recursive
 git submodule update --init --recursive
 
-export BOARD="NERDQAXEPLUS2"
+export BOARD="NERDQX"
 ./docker/idf.sh set-target esp32s3
 
 # after each change on the source code
@@ -118,7 +118,7 @@ The default `builder` user has `uid:gid = 1000:1000` (like the main user on *bun
 (no `idf-shell.sh` version)
 
 ```bash
-./docker/bitaxetool.sh --config config.cvs --firmware esp-miner-factory-NERDQAXEPLUS-v1.0.10.bin -p /dev/ttyACM0
+./docker/bitaxetool.sh --config config.cvs --firmware esp-miner-factory-NerdQX.bin -p /dev/ttyACM0
 ```
 
 ##### 3.2. Compiling & Flashing using BitAxe tool
@@ -130,16 +130,16 @@ The default `builder` user has `uid:gid = 1000:1000` (like the main user on *bun
 ./docker/idf-shell.sh
 
 # set board
-export BOARD="NERDQAXEPLUS2"
+export BOARD="NERDQX"
 
 # set target and build the binaries
 idf.py set-target esp32s3
 idf.py build
 
 # merge all partitions including config into a single binary
-./merge_bin.sh nerdqaxe+.bin
+./merge_bin.sh esp-miner-factory-NerdQX.bin
 
-bitaxetool --config config.cvs --firmware esp-miner-factory-nerdqaxe+.bin  -p /dev/ttyACM0
+bitaxetool --config config.cvs --firmware esp-miner-factory-NerdQX.bin -p /dev/ttyACM0
 ```
 
 #### 3.3. All manual steps for building and flashing
@@ -151,7 +151,7 @@ bitaxetool --config config.cvs --firmware esp-miner-factory-nerdqaxe+.bin  -p /d
 ./docker/idf-shell.sh
 
 # set board
-export BOARD="NERDQAXEPLUS2"
+export BOARD="NERDQX"
 
 # set target and build the binaries
 idf.py set-target esp32s3
@@ -166,12 +166,12 @@ idf.py build
 nvs_partition_gen.py generate config.cvs config.bin 12288
 
 # merge all partitions including config into a single binary
-./merge_bin_with_config.sh nerdqaxe+.bin
+./merge_bin_with_config.sh esp-miner-factory-NerdQX.bin
 
 # flash using esptool
 esptool.py --chip esp32s3 -p /dev/ttyACM0 -b 460800 \
   --before=default_reset --after=hard_reset write_flash \
-  --flash_mode dio --flash_freq 80m --flash_size 16MB 0x0 nerdqaxe+.bin
+  --flash_mode dio --flash_freq 80m --flash_size 16MB 0x0 esp-miner-factory-NerdQX.bin
 ```
 
 
